@@ -32,18 +32,50 @@ to the Session until you submit the draft.
 
 ### When the page must stay on plain HTTP
 
-Chromium can be told to trust one insecure origin, which restores the microphone
-without any server-side change. The origin must be passed exactly as the browser
-sends it, and Chromium only honours the flag with a non-default profile:
+The block is the browser's, not the plugin's: in an insecure context Chromium
+removes `navigator.mediaDevices` before any page script runs, so nothing served
+over `http://` can work around it from the server side. What can be changed is
+the browser's opinion of *one origin*.
+
+Chromium, Edge and Brave accept an origin allowlist flag. Pass the origin
+exactly as the address bar shows it (scheme, host, port, no path), and use a
+separate profile — Chromium ignores the flag for the default profile, so keep
+`--user-data-dir` out of your normal browsing profile and paste the token URL
+once:
 
 ```sh
-chromium --user-data-dir=/tmp/dsh-http \
-  --unsafely-treat-insecure-origin-as-secure=http://100.x.y.z:4890 \
-  http://100.x.y.z:4890/?token=...
+# Linux
+brave --user-data-dir=/tmp/dsh-http \
+  --unsafely-treat-insecure-origin-as-secure=http://your-host.your-tailnet.ts.net:4890 \
+  "http://your-host.your-tailnet.ts.net:4890/?token=..."
+
+# macOS
+"/Applications/Brave Browser.app/Contents/MacOS/Brave Browser" \
+  --user-data-dir=/tmp/dsh-http \
+  --unsafely-treat-insecure-origin-as-secure=http://your-host.your-tailnet.ts.net:4890 \
+  "http://your-host.your-tailnet.ts.net:4890/?token=..."
 ```
 
-Safari and Firefox have no equivalent, so iOS devices need one of the HTTPS
-options above.
+On Windows, add the flags to a shortcut's target, or start the browser with them
+from `cmd`:
+
+```bat
+"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe" ^
+  --user-data-dir=%TEMP%\dsh-http ^
+  --unsafely-treat-insecure-origin-as-secure=http://your-host.your-tailnet.ts.net:4890 ^
+  "http://your-host.your-tailnet.ts.net:4890/?token=..."
+```
+
+Firefox has the same idea as a preference: set
+`dom.securecontext.allowlist` in `about:config` to `http://your-host.your-tailnet.ts.net:4890`
+(comma-separate several origins).
+
+Safari, and every iOS browser, has no equivalent, so those devices need one of
+the HTTPS options above.
+
+A quick way to confirm the flag took effect: open the GUI's console and check
+`window.isSecureContext` — it must be `true`, and `navigator.mediaDevices` must
+exist, before the mic button can work.
 
 ## Install
 
