@@ -549,6 +549,9 @@ var typert_remote_client_default = TYPERT_REMOTE;
 var import_react = require("react");
 
 // client/audio.js
+var SAMPLE_RATE = 16e3;
+var MIN_SECONDS = 0.25;
+var FRAME_SIZE = 4096;
 var RecordingError = class extends Error {
   constructor(kind) {
     super(kind);
@@ -561,6 +564,22 @@ function captureBlock(env = {}) {
   if (!secure) return "insecure";
   const devices = "mediaDevices" in env ? env.mediaDevices : globalThis.navigator?.mediaDevices;
   return devices ? null : "unavailable";
+}
+function flattenFrames(frames, maxSamples) {
+  const total = frames.reduce((sum, frame) => sum + frame.length, 0);
+  const length = Math.max(0, Math.min(total, Math.floor(maxSamples)));
+  const out = new Float32Array(length);
+  let offset = 0;
+  for (const frame of frames) {
+    if (offset >= length) break;
+    const take = Math.min(frame.length, length - offset);
+    out.set(frame.subarray(0, take), offset);
+    offset += take;
+  }
+  return out;
+}
+function tooShort(samples, minSeconds = MIN_SECONDS) {
+  return samples.length < Math.round(minSeconds * SAMPLE_RATE);
 }
 function encodeWave(samples) {
   const bytes = new Uint8Array(44 + samples.length * 2);
@@ -575,8 +594,8 @@ function encodeWave(samples) {
   view.setUint32(16, 16, true);
   view.setUint16(20, 1, true);
   view.setUint16(22, 1, true);
-  view.setUint32(24, 16e3, true);
-  view.setUint32(28, 32e3, true);
+  view.setUint32(24, SAMPLE_RATE, true);
+  view.setUint32(28, SAMPLE_RATE * 2, true);
   view.setUint16(32, 2, true);
   view.setUint16(34, 16, true);
   text(36, "data");
@@ -592,13 +611,33 @@ function audioBase64(bytes) {
   for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192));
   return btoa(text);
 }
+function openContext() {
+  try {
+    return new AudioContext({ sampleRate: SAMPLE_RATE });
+  } catch {
+    return new AudioContext();
+  }
+}
+async function resample(samples, rate) {
+  const frames = Math.max(1, Math.round(samples.length / rate * SAMPLE_RATE));
+  const offline = new OfflineAudioContext(1, frames, SAMPLE_RATE);
+  const buffer = offline.createBuffer(1, samples.length, rate);
+  buffer.copyToChannel(samples, 0);
+  const source = offline.createBufferSource();
+  source.buffer = buffer;
+  source.connect(offline.destination);
+  source.start();
+  const rendered = await offline.startRendering();
+  return rendered.getChannelData(0);
+}
 var Capture = class {
   #stream;
-  #recorder;
   #context;
   #analyser;
+  #source;
+  #processor;
   #samples = new Float32Array(256);
-  #chunks = [];
+  #frames = [];
   #lifetime = new AbortController();
   #disposal;
   #onDispose;
@@ -612,10 +651,9 @@ var Capture = class {
   async preview(onError) {
     const block = captureBlock();
     if (block) throw new RecordingError(block);
-    const devices = navigator.mediaDevices;
     let stream;
     try {
-      stream = await devices.getUserMedia({
+      stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true },
         video: false
       });
@@ -634,7 +672,8 @@ var Capture = class {
     }
     this.#stream = stream;
     try {
-      this.#context = new AudioContext();
+      this.#context = openContext();
+      if (this.#context.state === "suspended") await this.#context.resume();
       this.#analyser = this.#context.createAnalyser();
       this.#analyser.fftSize = this.#samples.length;
       this.#context.createMediaStreamSource(stream).connect(this.#analyser);
@@ -649,22 +688,26 @@ var Capture = class {
     }
   }
   /**
-   * Acquire the microphone and record until stop().
+   * Acquire the microphone and collect PCM until stop().
    * @param {(error: RecordingError) => void} [onError] receives capture interruptions.
    */
   async start(onError) {
-    if (typeof MediaRecorder === "undefined") throw new RecordingError("unavailable");
     await this.preview(onError);
+    const context = this.#context;
+    const stream = this.#stream;
     if (this.#lifetime.signal.aborted) throw new RecordingError("cancelled");
+    if (!context || !stream) throw new RecordingError("deviceMissing");
     try {
-      this.#recorder = new MediaRecorder(this.#stream);
-      this.#recorder.ondataavailable = (event) => {
-        if (!this.#lifetime.signal.aborted && event.data.size > 0) this.#chunks.push(event.data);
+      const source = context.createMediaStreamSource(stream);
+      const processor = context.createScriptProcessor(FRAME_SIZE, 1, 1);
+      processor.onaudioprocess = (event) => {
+        if (this.#lifetime.signal.aborted) return;
+        this.#frames.push(new Float32Array(event.inputBuffer.getChannelData(0)));
       };
-      this.#recorder.onerror = () => {
-        this.#interrupted(onError);
-      };
-      this.#recorder.start();
+      source.connect(processor);
+      processor.connect(context.destination);
+      this.#source = source;
+      this.#processor = processor;
     } catch (error) {
       await this.dispose();
       throw error;
@@ -688,45 +731,49 @@ var Capture = class {
     return Math.sqrt(sum / this.#samples.length);
   }
   /**
-   * Finish capture and resample the recording.
+   * Stop collecting, resample to 16 kHz, and encode a WAV.
    * @param {number} maxDurationSeconds truncates timer overshoot.
    * @returns {Promise<Uint8Array>} canonical WAV bytes.
    */
   async stop(maxDurationSeconds) {
-    const recorder = this.#recorder;
     const context = this.#context;
-    if (!recorder || !context || recorder.state !== "recording") {
+    const processor = this.#processor;
+    if (!context || !processor || !this.#stream) {
       await this.dispose();
       throw new RecordingError("empty");
     }
     try {
-      await new Promise((resolve, reject) => {
-        recorder.onstop = () => {
-          resolve();
-        };
-        recorder.onerror = () => {
-          reject(new RecordingError("empty"));
-        };
-        recorder.stop();
-      });
-      this.#stream?.getTracks().forEach((track) => {
-        track.stop();
-      });
+      this.#detach();
+      const rate = context.sampleRate;
+      const pcm = flattenFrames(this.#frames, maxDurationSeconds * rate);
       this.#lifetime.signal.throwIfAborted();
-      const blob = new Blob(this.#chunks, { type: recorder.mimeType });
-      if (blob.size === 0) throw new RecordingError("empty");
-      const decoded = await context.decodeAudioData(await blob.arrayBuffer());
+      if (pcm.length === 0) throw new RecordingError("tooShort");
+      const samples = rate === SAMPLE_RATE ? pcm : await resample(pcm, rate);
       this.#lifetime.signal.throwIfAborted();
-      const offline = new OfflineAudioContext(1, Math.max(1, Math.floor(Math.min(decoded.duration, maxDurationSeconds) * 16e3)), 16e3);
-      const source = offline.createBufferSource();
-      source.buffer = decoded;
-      source.connect(offline.destination);
-      source.start();
-      const resampled = await offline.startRendering();
-      this.#lifetime.signal.throwIfAborted();
-      return encodeWave(resampled.getChannelData(0));
+      if (tooShort(samples)) throw new RecordingError("tooShort");
+      return encodeWave(samples);
     } finally {
       await this.dispose();
+    }
+  }
+  /** Disconnect the capture graph without touching the microphone or context. */
+  #detach() {
+    const processor = this.#processor;
+    const source = this.#source;
+    this.#processor = void 0;
+    this.#source = void 0;
+    if (processor) {
+      processor.onaudioprocess = null;
+      try {
+        processor.disconnect();
+      } catch {
+      }
+    }
+    if (source) {
+      try {
+        source.disconnect();
+      } catch {
+      }
     }
   }
   /**
@@ -743,7 +790,7 @@ var Capture = class {
   }
   async #release() {
     this.#lifetime.abort(new RecordingError("cancelled"));
-    if (this.#recorder?.state === "recording") this.#recorder.stop();
+    this.#detach();
     this.#stream?.getTracks().forEach((track) => {
       track.stop();
     });
@@ -751,7 +798,7 @@ var Capture = class {
     const context = this.#context;
     this.#context = void 0;
     this.#analyser = void 0;
-    this.#chunks = [];
+    this.#frames = [];
     try {
       if (context && context.state !== "closed") await context.close();
     } finally {
@@ -899,6 +946,7 @@ function errorText(error, t) {
     if (error.kind === "unavailable") return t("unavailable");
     if (error.kind === "deviceMissing") return t("deviceMissing");
     if (error.kind === "interrupted") return t("interrupted");
+    if (error.kind === "tooShort") return t("tooShort");
     if (error.kind === "empty") return t("emptyCapture");
   }
   return t("failed", { message: error instanceof Error ? error.message : String(error) });

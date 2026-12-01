@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { captureBlock, encodeWave, audioBase64 } from '../client/audio.js'
+import { readFile } from 'node:fs/promises'
+import { captureBlock, encodeWave, audioBase64, flattenFrames, tooShort, SAMPLE_RATE } from '../client/audio.js'
 
 test('encodes float samples as a 16 kHz mono PCM16 WAV', () => {
   const wav = encodeWave(Float32Array.from([0, 0.5, -0.5]))
@@ -38,4 +39,28 @@ test('a plain-HTTP page is reported as insecure, not as a broken browser', () =>
 test('a secure page without the microphone API is unavailable, and a capable page passes', () => {
   assert.equal(captureBlock({ secureContext: true, mediaDevices: undefined }), 'unavailable')
   assert.equal(captureBlock({ secureContext: true, mediaDevices: {} }), null)
+})
+
+test('concatenates captured frames in order and truncates to the limit', () => {
+  const frames = [Float32Array.from([1, 2, 3]), Float32Array.from([4, 5]), Float32Array.from([6])]
+  assert.deepEqual([...flattenFrames(frames, 100)], [1, 2, 3, 4, 5, 6])
+  assert.deepEqual([...flattenFrames(frames, 4)], [1, 2, 3, 4])
+  assert.deepEqual([...flattenFrames(frames, 0)], [])
+  assert.deepEqual([...flattenFrames([], 10)], [])
+})
+
+test('a take shorter than the usable length is reported as too short', () => {
+  assert.equal(tooShort(new Float32Array(SAMPLE_RATE)), false)
+  assert.equal(tooShort(new Float32Array(Math.round(0.25 * SAMPLE_RATE))), false)
+  assert.equal(tooShort(new Float32Array(Math.round(0.2 * SAMPLE_RATE))), true)
+  assert.equal(tooShort(new Float32Array(0)), true)
+})
+
+test('capture never round-trips through a recorder container', async () => {
+  // Chromium's decodeAudioData rejects a large share of MediaRecorder blobs
+  // ("unable to decode audio data"), which reached users as a transcription
+  // error after a good take. Reading PCM off the graph must stay the only path.
+  const source = await readFile(new URL('../client/audio.js', import.meta.url), 'utf8')
+  assert.ok(!source.includes('new MediaRecorder'), 'no MediaRecorder container to decode')
+  assert.ok(!source.includes('decodeAudioData('), 'no container decode step')
 })
