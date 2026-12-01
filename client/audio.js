@@ -142,6 +142,7 @@ export class Capture {
   #analyser
   #source
   #processor
+  #silent
   #samples = new Float32Array(256)
   #frames = []
   #lifetime = new AbortController()
@@ -183,6 +184,13 @@ export class Capture {
       this.#analyser = this.#context.createAnalyser()
       this.#analyser.fftSize = this.#samples.length
       this.#context.createMediaStreamSource(stream).connect(this.#analyser)
+      // A node is only pulled when something reaches the destination, so the
+      // meter would read zero on its own. Route the analyser through a muted
+      // gain instead: the graph renders, and nothing is played back.
+      this.#silent = this.#context.createGain()
+      this.#silent.gain.value = 0
+      this.#analyser.connect(this.#silent)
+      this.#silent.connect(this.#context.destination)
       for (const track of stream.getTracks()) {
         track.addEventListener('ended', () => { this.#interrupted(onError) }, { signal: this.#lifetime.signal })
       }
@@ -291,6 +299,7 @@ export class Capture {
     const context = this.#context
     this.#context = undefined
     this.#analyser = undefined
+    this.#silent = undefined
     this.#frames = []
     try { if (context && context.state !== 'closed') await context.close() }
     finally { this.#onDispose?.() }

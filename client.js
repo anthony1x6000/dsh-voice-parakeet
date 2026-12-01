@@ -636,6 +636,7 @@ var Capture = class {
   #analyser;
   #source;
   #processor;
+  #silent;
   #samples = new Float32Array(256);
   #frames = [];
   #lifetime = new AbortController();
@@ -677,6 +678,10 @@ var Capture = class {
       this.#analyser = this.#context.createAnalyser();
       this.#analyser.fftSize = this.#samples.length;
       this.#context.createMediaStreamSource(stream).connect(this.#analyser);
+      this.#silent = this.#context.createGain();
+      this.#silent.gain.value = 0;
+      this.#analyser.connect(this.#silent);
+      this.#silent.connect(this.#context.destination);
       for (const track of stream.getTracks()) {
         track.addEventListener("ended", () => {
           this.#interrupted(onError);
@@ -798,6 +803,7 @@ var Capture = class {
     const context = this.#context;
     this.#context = void 0;
     this.#analyser = void 0;
+    this.#silent = void 0;
     this.#frames = [];
     try {
       if (context && context.state !== "closed") await context.close();
