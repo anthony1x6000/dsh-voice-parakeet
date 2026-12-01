@@ -834,6 +834,23 @@ var Capture = class {
   }
 };
 
+// client/limits.js
+var MAX_SECONDS = 600;
+var SOFT_SECONDS = 120;
+var WARN_SECONDS = 30;
+function recordingNotice(elapsedSeconds, {
+  limitSeconds = MAX_SECONDS,
+  softSeconds = SOFT_SECONDS,
+  warnSeconds = WARN_SECONDS
+} = {}) {
+  const elapsed = Number.isFinite(elapsedSeconds) && elapsedSeconds > 0 ? elapsedSeconds : 0;
+  if (limitSeconds > 0 && elapsed >= limitSeconds - warnSeconds) {
+    return { kind: "ending", remaining: Math.max(0, Math.ceil(limitSeconds - elapsed)) };
+  }
+  if (softSeconds > 0 && elapsed >= softSeconds) return { kind: "long" };
+  return { kind: "ok" };
+}
+
 // client/live.js
 var LIVE_FIRST_MS = 900;
 var LIVE_MIN_INTERVAL_MS = 1400;
@@ -916,7 +933,6 @@ var STYLES = `
 // client/index.jsx
 var import_jsx_runtime = require("react/jsx-runtime");
 var NS = "voice-parakeet";
-var MAX_SECONDS = 60;
 var TAP_MS = 350;
 var DICTIONARY = {
   en: {
@@ -925,6 +941,8 @@ var DICTIONARY = {
     request: "Requesting microphone\u2026",
     release: "Release to transcribe",
     recording: "Recording\u2026 click the mic to stop",
+    longTake: "Long take \u2014 release when you are done; the transcript is finalized then.",
+    limitSoon: "Recording stops in {seconds}s \u2014 release to keep this take.",
     transcribing: "Transcribing\u2026",
     cancel: "Cancel recording",
     stop: "Stop and transcribe",
@@ -1254,7 +1272,7 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
   };
   const release = () => {
     const current = press.current;
-    if (!current || current.released) return;
+    if (!current || current.source !== "pointer" || current.released) return;
     current.released = true;
     const recording = active.current;
     if (!recording || recording.phase !== "recording") return;
@@ -1272,7 +1290,7 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
       return;
     }
     if (phaseRef.current === "recording" || phaseRef.current === "starting" || phaseRef.current === "transcribing") return;
-    press.current = { at: performance.now(), released: false };
+    press.current = { at: performance.now(), released: false, source: "pointer" };
     void start("pointer");
   };
   const onKeyClick = (event) => {
@@ -1295,7 +1313,7 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
         if (event.repeat) return;
         if (phaseRef.current === "idle" || phaseRef.current === "error") {
           event.preventDefault();
-          press.current = { at: performance.now(), released: false };
+          press.current = { at: performance.now(), released: false, source: "keyboard" };
           void handlers.current.start("keyboard");
         }
       }
@@ -1347,7 +1365,8 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
       }
     );
   }
-  const hint = phase === "starting" ? t("request") : phase === "recording" ? toggle ? t("recording") : t("release") : phase === "transcribing" ? t("transcribing") : message;
+  const notice = phase === "recording" ? recordingNotice(elapsed) : { kind: "ok" };
+  const hint = phase === "starting" ? t("request") : phase === "recording" ? notice.kind === "ending" ? t("limitSoon", { seconds: notice.remaining }) : notice.kind === "long" ? t("longTake") : toggle ? t("recording") : t("release") : phase === "transcribing" ? t("transcribing") : message;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "vp-row", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "vp-round", "aria-label": t("cancel"), title: t("cancel"), onClick: cancel, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CloseIcon, {}) }),
     phase === "recording" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "vp-bars", "aria-hidden": "true", children: BAR_WEIGHTS.map((weight, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "vp-bar", style: { height: `${Math.max(3, Math.min(1, level * 5) * 24 * weight)}px` } }, index)) }) : phase === "transcribing" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "vp-dot", "aria-hidden": "true" }) : null,

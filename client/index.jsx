@@ -1,11 +1,11 @@
 import speechRemote from '@deepseek-ai/dsh-experimental-api-speech-to-text/remote'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { audioBase64, Capture, RecordingError } from './audio.js'
+import { MAX_SECONDS, recordingNotice } from './limits.js'
 import { LIVE_FIRST_MS, liveIntervalMs, liveSpan } from './live.js'
 import { STYLES } from './styles.js'
 
 const NS = 'voice-parakeet'
-const MAX_SECONDS = 60
 const TAP_MS = 350
 const DICTIONARY = {
   en: {
@@ -14,6 +14,8 @@ const DICTIONARY = {
     request: 'Requesting microphone…',
     release: 'Release to transcribe',
     recording: 'Recording… click the mic to stop',
+    longTake: 'Long take — release when you are done; the transcript is finalized then.',
+    limitSoon: 'Recording stops in {seconds}s — release to keep this take.',
     transcribing: 'Transcribing…',
     cancel: 'Cancel recording',
     stop: 'Stop and transcribe',
@@ -336,7 +338,9 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
 
   const release = () => {
     const current = press.current
-    if (!current || current.released) return
+    // A keyboard take ends on keyup, not because a mouse button was released
+    // somewhere else on the page.
+    if (!current || current.source !== 'pointer' || current.released) return
     current.released = true
     const recording = active.current
     if (!recording || recording.phase !== 'recording') return
@@ -349,7 +353,7 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
     event.preventDefault()
     if (phaseRef.current === 'recording' && toggleRef.current) { void finish(); return }
     if (phaseRef.current === 'recording' || phaseRef.current === 'starting' || phaseRef.current === 'transcribing') return
-    press.current = { at: performance.now(), released: false }
+    press.current = { at: performance.now(), released: false, source: 'pointer' }
     void start('pointer')
   }
 
@@ -368,7 +372,7 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
         if (event.repeat) return
         if (phaseRef.current === 'idle' || phaseRef.current === 'error') {
           event.preventDefault()
-          press.current = { at: performance.now(), released: false }
+          press.current = { at: performance.now(), released: false, source: 'keyboard' }
           void handlers.current.start('keyboard')
         }
       }
@@ -410,8 +414,12 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
     </button>
   }
 
+  const notice = phase === 'recording' ? recordingNotice(elapsed) : { kind: 'ok' }
   const hint = phase === 'starting' ? t('request')
-    : phase === 'recording' ? (toggle ? t('recording') : t('release'))
+    : phase === 'recording'
+      ? notice.kind === 'ending' ? t('limitSoon', { seconds: notice.remaining })
+        : notice.kind === 'long' ? t('longTake')
+          : toggle ? t('recording') : t('release')
       : phase === 'transcribing' ? t('transcribing')
         : message
 
