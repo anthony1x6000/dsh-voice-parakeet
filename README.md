@@ -1,22 +1,25 @@
 # dsh-voice-parakeet
 
-Hold-to-talk dictation in the DeepSeek Harness Web composer, transcribed by
+Toggle-to-talk dictation in the DeepSeek Harness Web composer, transcribed by
 [NVIDIA Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3)
 through [onnx-asr](https://github.com/istupakov/onnx-asr) on the Host that runs DSH.
 
-Press and hold the microphone beside the composer, speak, and release. The
-transcript is inserted into the draft at the caret where recording started so a
-late arrival never overwrites text typed meanwhile. `Alt+V` performs the same
-hold gesture from the keyboard; `Escape` cancels.
+Click the microphone beside the composer to start recording and click it again
+(or the stop button that appears) to transcribe. The microphone is a switch, not
+a hold: nothing ends a take when you let go of a button, so a long answer stays
+open until you close it. `Alt+V` toggles from the keyboard; `Escape` discards the
+take without inserting anything. Switching to another window or tab finalizes
+the take — it stops capturing and transcribes what it already has — instead of
+throwing the audio away.
 
 **The draft fills in as you speak.** While the take is open, the plugin
 re-transcribes everything captured so far every second or two and rewrites the
 text that take owns, so an early rough pass is corrected by the next one instead
-of piling up. The final pass on release replaces it with the whole take's
+of piling up. The final pass when you stop replaces it with the whole take's
 transcript. Because the composer face is insert-only, the take owns one range —
 the text it inserted at the caret — and every update splices over that range;
 typing elsewhere in the draft stops live rewriting (the take then inserts once
-at the caret on release) rather than fighting you.
+at the caret when you stop) rather than fighting you.
 
 Only the browser records. Capture reads PCM straight from a Web Audio graph —
 no MediaRecorder container, so no `decodeAudioData` step that can reject a good
@@ -137,7 +140,7 @@ minute of CPU inference.
 
 - The multilingual checkpoint detects the language itself; the service hint is
   `auto`. Parakeet is most accurate on its 25 supported European languages.
-- One request runs at a time; a second hold waits for the first.
+- One request runs at a time; a press is ignored while a take is being finalized.
 - The Host engine is CPU-only. On this VM a 6-second clip transcribes in well
   under a second after the model is warm.
 - The browser half is a prebuilt bundle pinned to DSH `0.2.2-rc.5`'s generated

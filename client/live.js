@@ -8,7 +8,7 @@
  * better transcription replace an earlier one instead of piling up duplicates.
  */
 
-/** Delay before the first live pass; short takes get their text at release. */
+/** Delay before the first live pass; short takes get their text when they stop. */
 export const LIVE_FIRST_MS = 900
 
 /** Floor for the pass interval. */

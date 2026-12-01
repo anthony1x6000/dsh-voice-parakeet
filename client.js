@@ -883,18 +883,6 @@ var STYLES = `
 }
 .vp-trigger:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
 .vp-trigger:disabled { opacity: 0.4; cursor: default; }
-.vp-trigger[data-recording='true'] { color: var(--dsw-alias-state-error-primary); }
-.vp-trigger[data-recording='true']::after {
-  content: ''; position: absolute; width: 28px; height: 28px; border-radius: 50%;
-  border: 1.5px solid var(--dsw-alias-state-error-primary);
-  animation: vp-pulse 1.4s ease-out infinite;
-}
-.vp-trigger { position: relative; }
-@keyframes vp-pulse {
-  0% { transform: scale(0.9); opacity: 0.75; }
-  70% { transform: scale(1.35); opacity: 0; }
-  100% { transform: scale(1.35); opacity: 0; }
-}
 .vp-row { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; min-height: 34px; }
 .vp-round {
   display: inline-flex; align-items: center; justify-content: center;
@@ -930,24 +918,29 @@ var STYLES = `
 @keyframes vp-blink { 0%, 100% { opacity: 0.25; } 50% { opacity: 1; } }
 `;
 
+// client/toggle.js
+function micAction(phase) {
+  if (phase === "recording") return "stop";
+  if (phase === "idle" || phase === "error") return "start";
+  return "ignore";
+}
+
 // client/index.jsx
 var import_jsx_runtime = require("react/jsx-runtime");
 var NS = "voice-parakeet";
-var TAP_MS = 350;
 var DICTIONARY = {
   en: {
-    dictate: "Hold to talk",
-    hotkey: "Hold Alt+V to dictate, release to transcribe",
+    dictate: "Dictate",
+    hotkey: "Click to start and stop; Alt+V does the same; Escape cancels",
     request: "Requesting microphone\u2026",
-    release: "Release to transcribe",
-    recording: "Recording\u2026 click the mic to stop",
-    longTake: "Long take \u2014 release when you are done; the transcript is finalized then.",
-    limitSoon: "Recording stops in {seconds}s \u2014 release to keep this take.",
+    recording: "Recording \u2014 click the mic to stop",
+    longTake: "Long take \u2014 click stop when you are done.",
+    limitSoon: "Recording stops in {seconds}s \u2014 click stop to keep this take.",
     transcribing: "Transcribing\u2026",
     cancel: "Cancel recording",
     stop: "Stop and transcribe",
     empty: "No speech was detected.",
-    tooShort: "Recording was too short \u2014 hold the mic while you speak.",
+    tooShort: "Recording was too short \u2014 let it run while you speak.",
     conflict: "The draft changed; insert the transcript manually.",
     insert: "Insert",
     dismiss: "Dismiss",
@@ -1036,15 +1029,11 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
   const [pending, setPending] = (0, import_react.useState)("");
   const [level, setLevel] = (0, import_react.useState)(0);
   const [elapsed, setElapsed] = (0, import_react.useState)(0);
-  const [toggle, setToggle] = (0, import_react.useState)(false);
   const active = (0, import_react.useRef)();
-  const press = (0, import_react.useRef)();
   const generation = (0, import_react.useRef)(0);
   const phaseRef = (0, import_react.useRef)("idle");
-  const toggleRef = (0, import_react.useRef)(false);
   const handlers = (0, import_react.useRef)({});
   phaseRef.current = phase;
-  toggleRef.current = toggle;
   const expanded = phase !== "idle";
   (0, import_react.useLayoutEffect)(() => {
     onActiveChange(expanded);
@@ -1142,7 +1131,6 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
     setPhase("idle");
     setMessage("");
     setPending("");
-    setToggle(false);
     setLevel(0);
     setElapsed(0);
   };
@@ -1199,7 +1187,6 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
       setPhase("idle");
       setMessage("");
       setPending("");
-      setToggle(false);
     } catch (error) {
       if (run !== generation.current) return;
       if (current.live?.text) {
@@ -1208,7 +1195,6 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
         setPhase("idle");
         setMessage("");
         setPending("");
-        setToggle(false);
         return;
       }
       fail(errorText(error, t));
@@ -1216,8 +1202,8 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
       if (active.current === current) active.current = void 0;
     }
   };
-  const start = async (source = "pointer") => {
-    if (locked || phaseRef.current === "recording" || phaseRef.current === "starting" || phaseRef.current === "transcribing") return;
+  const start = async () => {
+    if (locked || micAction(phaseRef.current) !== "start") return;
     const run = generation.current + 1;
     generation.current = run;
     const capture = createCapture();
@@ -1230,14 +1216,12 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
       // `firstSpan` is the selection it replaced when it started.
       live: { active: true, inFlight: false, firstSpan: insertion, originStart: insertion.start, text: "", timer: void 0 },
       startedAt: performance.now(),
-      phase: "starting",
-      source
+      phase: "starting"
     };
     active.current = current;
     setPhase("starting");
     setMessage("");
     setPending("");
-    setToggle(false);
     setLevel(0);
     setElapsed(0);
     try {
@@ -1257,51 +1241,26 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
         setElapsed((performance.now() - current.startedAt) / 1e3);
       }, 60);
       scheduleLive(current);
-      const pressed = press.current;
-      if (source === "pointer" && pressed?.released) {
-        if (performance.now() - pressed.at >= TAP_MS) {
-          void finish();
-          return;
-        }
-        setToggle(true);
-      }
     } catch (error) {
       if (generation.current !== run) return;
       fail(errorText(error, t));
     }
   };
-  const release = () => {
-    const current = press.current;
-    if (!current || current.source !== "pointer" || current.released) return;
-    current.released = true;
-    const recording = active.current;
-    if (!recording || recording.phase !== "recording") return;
-    if (performance.now() - current.at >= TAP_MS) {
-      void finish();
-      return;
-    }
-    setToggle(true);
+  const toggleRecording = () => {
+    const action = micAction(phaseRef.current);
+    if (action === "stop") void finish();
+    else if (action === "start") void start();
   };
   const onPointerDown = (event) => {
     if (event.button !== 0) return;
     event.preventDefault();
-    if (phaseRef.current === "recording" && toggleRef.current) {
-      void finish();
-      return;
-    }
-    if (phaseRef.current === "recording" || phaseRef.current === "starting" || phaseRef.current === "transcribing") return;
-    press.current = { at: performance.now(), released: false, source: "pointer" };
-    void start("pointer");
+    toggleRecording();
   };
   const onKeyClick = (event) => {
     if (event.detail !== 0) return;
-    if (phaseRef.current === "recording") {
-      void finish();
-      return;
-    }
-    if (phaseRef.current === "idle" || phaseRef.current === "error") void start("keyboard");
+    toggleRecording();
   };
-  handlers.current = { start, finish, cancel, release };
+  handlers.current = { toggle: toggleRecording, finish, cancel };
   (0, import_react.useEffect)(() => {
     const onKeyDown = (event) => {
       if (event.key === "Escape" && phaseRef.current !== "idle") {
@@ -1311,41 +1270,23 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
       }
       if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.key.toLowerCase() === "v") {
         if (event.repeat) return;
-        if (phaseRef.current === "idle" || phaseRef.current === "error") {
-          event.preventDefault();
-          press.current = { at: performance.now(), released: false, source: "keyboard" };
-          void handlers.current.start("keyboard");
-        }
-      }
-    };
-    const onKeyUp = (event) => {
-      if (event.key === "Escape") return;
-      if ((event.key.toLowerCase() === "v" || event.key === "Alt") && phaseRef.current === "recording") {
         event.preventDefault();
-        void handlers.current.finish();
+        handlers.current.toggle();
       }
     };
-    const onBlur = () => {
-      if (phaseRef.current !== "idle" && phaseRef.current !== "error") handlers.current.cancel();
+    const onLeave = () => {
+      if (phaseRef.current === "recording") void handlers.current.finish();
     };
     const onVisibility = () => {
-      if (document.hidden && phaseRef.current !== "idle" && phaseRef.current !== "error") handlers.current.cancel();
+      if (document.hidden) onLeave();
     };
-    const onPointerUp = () => handlers.current.release();
-    const onPointerCancel = () => handlers.current.cancel();
-    window.addEventListener("pointerup", onPointerUp);
-    window.addEventListener("pointercancel", onPointerCancel);
-    window.addEventListener("blur", onBlur);
+    window.addEventListener("blur", onLeave);
     document.addEventListener("visibilitychange", onVisibility);
     document.addEventListener("keydown", onKeyDown);
-    document.addEventListener("keyup", onKeyUp);
     return () => {
-      window.removeEventListener("pointerup", onPointerUp);
-      window.removeEventListener("pointercancel", onPointerCancel);
-      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("blur", onLeave);
       document.removeEventListener("visibilitychange", onVisibility);
       document.removeEventListener("keydown", onKeyDown);
-      document.removeEventListener("keyup", onKeyUp);
       handlers.current.cancel();
     };
   }, [sessionId]);
@@ -1356,7 +1297,6 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
         type: "button",
         className: "vp-trigger",
         disabled: locked,
-        "data-recording": phase === "recording",
         title: `${t("dictate")} \u2014 ${t("hotkey")}`,
         "aria-label": `${t("dictate")}. ${t("hotkey")}`,
         onPointerDown,
@@ -1366,7 +1306,7 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
     );
   }
   const notice = phase === "recording" ? recordingNotice(elapsed) : { kind: "ok" };
-  const hint = phase === "starting" ? t("request") : phase === "recording" ? notice.kind === "ending" ? t("limitSoon", { seconds: notice.remaining }) : notice.kind === "long" ? t("longTake") : toggle ? t("recording") : t("release") : phase === "transcribing" ? t("transcribing") : message;
+  const hint = phase === "starting" ? t("request") : phase === "recording" ? notice.kind === "ending" ? t("limitSoon", { seconds: notice.remaining }) : notice.kind === "long" ? t("longTake") : t("recording") : phase === "transcribing" ? t("transcribing") : message;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "vp-row", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "vp-round", "aria-label": t("cancel"), title: t("cancel"), onClick: cancel, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CloseIcon, {}) }),
     phase === "recording" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "vp-bars", "aria-hidden": "true", children: BAR_WEIGHTS.map((weight, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "vp-bar", style: { height: `${Math.max(3, Math.min(1, level * 5) * 24 * weight)}px` } }, index)) }) : phase === "transcribing" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "vp-dot", "aria-hidden": "true" }) : null,

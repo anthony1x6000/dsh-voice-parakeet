@@ -1,8 +1,8 @@
 {
   "name": "dsh-voice-parakeet",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
-  "description": "Hold-to-talk voice transcription in DSH, powered by Parakeet TDT 0.6B v3 via onnx-asr on the DSH host.",
+  "description": "Toggle-to-talk voice transcription in DSH, powered by Parakeet TDT 0.6B v3 via onnx-asr on the DSH host.",
   "type": "module",
   "exports": {
     ".": "./index.js",
