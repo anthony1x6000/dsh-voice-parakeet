@@ -8,9 +8,9 @@ Click the microphone beside the composer to start recording and click it again
 (or the stop button that appears) to transcribe. The microphone is a switch, not
 a hold: nothing ends a take when you let go of a button, so a long answer stays
 open until you close it. `Alt+V` toggles from the keyboard; `Escape` discards the
-take without inserting anything. Switching to another window or tab finalizes
-the take — it stops capturing and transcribes what it already has — instead of
-throwing the audio away.
+take without inserting anything. Focusing another window, switching tabs or
+minimizing keeps the take recording — page focus is not a recording input, so
+you can think out loud while looking somewhere else and the draft keeps filling.
 
 **The draft fills in as you speak.** While the take is open, the plugin
 re-transcribes everything captured so far every second or two and rewrites the
