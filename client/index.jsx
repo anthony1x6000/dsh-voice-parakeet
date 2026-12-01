@@ -348,7 +348,7 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
     toggleRecording()
   }
 
-  handlers.current = { toggle: toggleRecording, finish, cancel }
+  handlers.current = { toggle: toggleRecording, cancel }
 
   useEffect(() => {
     const onKeyDown = (event) => {
@@ -361,16 +361,11 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
         handlers.current.toggle()
       }
     }
-    // Walking away finalizes the take instead of dropping it: the microphone
-    // stops and what was captured still becomes a transcript.
-    const onLeave = () => { if (phaseRef.current === 'recording') void handlers.current.finish() }
-    const onVisibility = () => { if (document.hidden) onLeave() }
-    window.addEventListener('blur', onLeave)
-    document.addEventListener('visibilitychange', onVisibility)
+    // Nothing watches the page state: leaving the window, switching tabs or
+    // minimizing keeps the microphone and the take running, which is the whole
+    // point of a toggle. Only the toggle, Escape and the length ceiling end it.
     document.addEventListener('keydown', onKeyDown)
     return () => {
-      window.removeEventListener('blur', onLeave)
-      document.removeEventListener('visibilitychange', onVisibility)
       document.removeEventListener('keydown', onKeyDown)
       handlers.current.cancel()
     }

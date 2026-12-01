@@ -1260,7 +1260,7 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
     if (event.detail !== 0) return;
     toggleRecording();
   };
-  handlers.current = { toggle: toggleRecording, finish, cancel };
+  handlers.current = { toggle: toggleRecording, cancel };
   (0, import_react.useEffect)(() => {
     const onKeyDown = (event) => {
       if (event.key === "Escape" && phaseRef.current !== "idle") {
@@ -1274,18 +1274,8 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
         handlers.current.toggle();
       }
     };
-    const onLeave = () => {
-      if (phaseRef.current === "recording") void handlers.current.finish();
-    };
-    const onVisibility = () => {
-      if (document.hidden) onLeave();
-    };
-    window.addEventListener("blur", onLeave);
-    document.addEventListener("visibilitychange", onVisibility);
     document.addEventListener("keydown", onKeyDown);
     return () => {
-      window.removeEventListener("blur", onLeave);
-      document.removeEventListener("visibilitychange", onVisibility);
       document.removeEventListener("keydown", onKeyDown);
       handlers.current.cancel();
     };
