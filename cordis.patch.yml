@@ -1,0 +1,16 @@
+- insert:
+    - id: speech-to-text
+      name: "@deepseek-ai/dsh-experimental-speech-to-text"
+      config:
+        defaultProvider: parakeet-tdt-v3
+        language: auto
+    - id: api-speech-to-text
+      name: "@deepseek-ai/dsh-experimental-api-speech-to-text"
+    - id: voice-parakeet
+      name: dsh-voice-parakeet
+      config:
+        dataRoot: ""
+        model: nemo-parakeet-tdt-0.6b-v3
+        quantization: int8
+        threads: 2
+        idleTimeoutMs: 600000

@@ -1,0 +1,14 @@
+Third-party notices
+
+- onnx-asr (https://github.com/istupakov/onnx-asr), MIT License.
+  Installed into the engine venv at setup time; not vendored here.
+- NVIDIA Parakeet TDT 0.6B v3 model weights and the istupakov ONNX conversion,
+  CC BY 4.0. Downloaded at setup time; not vendored here.
+- The WAV encoder and browser capture flow in client/audio.js are adapted from
+  the DSH experimental voice-input client
+  (@deepseek-ai/dsh-experimental-client-ui-voice-input), MIT License,
+  Copyright DeepSeek.
+- The client bundle includes the generated speech Remote descriptor from
+  @deepseek-ai/dsh-experimental-api-speech-to-text and its small Remote-info
+  runtime from @deepseek-ai/dsh-typert-protocol, MIT License,
+  Copyright DeepSeek.

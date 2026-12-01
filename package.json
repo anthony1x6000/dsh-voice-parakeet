@@ -1,0 +1,49 @@
+{
+  "name": "dsh-voice-parakeet",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Hold-to-talk voice transcription in DSH, powered by Parakeet TDT 0.6B v3 via onnx-asr on the DSH host.",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "lib",
+    "python",
+    "scripts",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    }
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "build:client": "node scripts/build-client.mjs",
+    "setup:engine": "node scripts/setup-engine.mjs"
+  },
+  "devDependencies": {
+    "@deepseek-ai/dsh-experimental-api-speech-to-text": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-typert-protocol": "0.2.2-rc.5",
+    "esbuild": "^0.28.2"
+  },
+  "engines": {
+    "node": ">=22.19"
+  },
+  "license": "MIT"
+}
