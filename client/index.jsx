@@ -84,6 +84,7 @@ function errorText(error, t) {
     if (error.kind === 'unavailable') return t('unavailable')
     if (error.kind === 'deviceMissing') return t('deviceMissing')
     if (error.kind === 'interrupted') return t('interrupted')
+    if (error.kind === 'tooShort') return t('tooShort')
     if (error.kind === 'empty') return t('emptyCapture')
   }
   return t('failed', { message: error instanceof Error ? error.message : String(error) })

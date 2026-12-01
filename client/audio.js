@@ -1,7 +1,24 @@
 /**
  * Browser-owned microphone capture and native Web Audio resampling.
  * Encodes canonical 16 kHz mono PCM16 WAV for the speech Remote.
+ *
+ * Capture reads PCM straight from a Web Audio graph instead of a MediaRecorder
+ * blob. A MediaRecorder hands back a container (WebM/Opus or MP4/AAC) that has
+ * to be decoded again with `decodeAudioData`, and Chromium's decoder rejects a
+ * large share of those blobs with "unable to decode audio data" — the failure
+ * lands on the user as a transcription error after a successful take. Sampling
+ * the graph avoids the container round-trip entirely: what was played into the
+ * graph is what gets encoded.
  */
+
+/** Rate the recognizer expects; the capture context is asked for it directly. */
+export const SAMPLE_RATE = 16000
+
+/** Shortest usable take; anything below this is a mis-click, not speech. */
+const MIN_SECONDS = 0.25
+
+/** ScriptProcessor frame size: 256 ms of audio at 16 kHz, cheap to copy. */
+const FRAME_SIZE = 4096
 
 export class RecordingError extends Error {
   constructor(kind) { super(kind); this.name = 'RecordingError'; this.kind = kind }
@@ -25,6 +42,36 @@ export function captureBlock(env = {}) {
 }
 
 /**
+ * Concatenate captured frames into one sample array, truncated to a length.
+ * @param {Float32Array[]} frames PCM frames in arrival order.
+ * @param {number} maxSamples longest result accepted.
+ * @returns {Float32Array} contiguous samples.
+ */
+export function flattenFrames(frames, maxSamples) {
+  const total = frames.reduce((sum, frame) => sum + frame.length, 0)
+  const length = Math.max(0, Math.min(total, Math.floor(maxSamples)))
+  const out = new Float32Array(length)
+  let offset = 0
+  for (const frame of frames) {
+    if (offset >= length) break
+    const take = Math.min(frame.length, length - offset)
+    out.set(frame.subarray(0, take), offset)
+    offset += take
+  }
+  return out
+}
+
+/**
+ * Whether a capture is too short to transcribe.
+ * @param {{ length: number }} samples captured audio.
+ * @param {number} [minSeconds] shortest usable take.
+ * @returns {boolean} true when the take is below the usable length.
+ */
+export function tooShort(samples, minSeconds = MIN_SECONDS) {
+  return samples.length < Math.round(minSeconds * SAMPLE_RATE)
+}
+
+/**
  * Encode mono floating-point samples as canonical PCM16 WAV.
  * @param {Float32Array} samples native-resampled 16 kHz mono samples.
  * @returns {Uint8Array} complete little-endian WAV bytes.
@@ -35,7 +82,7 @@ export function encodeWave(samples) {
   const text = (at, value) => { for (let i = 0; i < value.length; i++) bytes[at + i] = value.charCodeAt(i) }
   text(0, 'RIFF'); view.setUint32(4, bytes.length - 8, true); text(8, 'WAVE'); text(12, 'fmt ')
   view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true)
-  view.setUint32(24, 16000, true); view.setUint32(28, 32000, true)
+  view.setUint32(24, SAMPLE_RATE, true); view.setUint32(28, SAMPLE_RATE * 2, true)
   view.setUint16(32, 2, true); view.setUint16(34, 16, true); text(36, 'data')
   view.setUint32(40, samples.length * 2, true)
   for (const [i, sample] of samples.entries()) {
@@ -56,14 +103,47 @@ export function audioBase64(bytes) {
   return btoa(text)
 }
 
-/** One microphone acquisition, including a permission prompt that may settle after cancellation. */
+/**
+ * Open a capture context at the recognizer's rate when the browser allows it,
+ * and a default context otherwise (its rate is then resampled).
+ * @returns {AudioContext} paused or running context.
+ */
+function openContext() {
+  try {
+    return new AudioContext({ sampleRate: SAMPLE_RATE })
+  } catch {
+    return new AudioContext()
+  }
+}
+
+/**
+ * Resample arbitrary-rate mono samples to 16 kHz with the browser's resampler.
+ * @param {Float32Array} samples source audio.
+ * @param {number} rate source sample rate.
+ * @returns {Promise<Float32Array>} 16 kHz mono samples.
+ */
+async function resample(samples, rate) {
+  const frames = Math.max(1, Math.round((samples.length / rate) * SAMPLE_RATE))
+  const offline = new OfflineAudioContext(1, frames, SAMPLE_RATE)
+  const buffer = offline.createBuffer(1, samples.length, rate)
+  buffer.copyToChannel(samples, 0)
+  const source = offline.createBufferSource()
+  source.buffer = buffer
+  source.connect(offline.destination)
+  source.start()
+  const rendered = await offline.startRendering()
+  return rendered.getChannelData(0)
+}
+
+/** One microphone acquisition: a live graph for the level meter, PCM for the Remote. */
 export class Capture {
   #stream
-  #recorder
   #context
   #analyser
+  #source
+  #processor
   #samples = new Float32Array(256)
-  #chunks = []
+  #frames = []
   #lifetime = new AbortController()
   #disposal
   #onDispose
@@ -77,10 +157,9 @@ export class Capture {
   async preview(onError) {
     const block = captureBlock()
     if (block) throw new RecordingError(block)
-    const devices = navigator.mediaDevices
     let stream
     try {
-      stream = await devices.getUserMedia({
+      stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true },
         video: false,
       })
@@ -97,7 +176,10 @@ export class Capture {
     }
     this.#stream = stream
     try {
-      this.#context = new AudioContext()
+      this.#context = openContext()
+      // A context built outside a user gesture starts suspended, where the graph
+      // never runs and every take would come back empty.
+      if (this.#context.state === 'suspended') await this.#context.resume()
       this.#analyser = this.#context.createAnalyser()
       this.#analyser.fftSize = this.#samples.length
       this.#context.createMediaStreamSource(stream).connect(this.#analyser)
@@ -108,20 +190,28 @@ export class Capture {
   }
 
   /**
-   * Acquire the microphone and record until stop().
+   * Acquire the microphone and collect PCM until stop().
    * @param {(error: RecordingError) => void} [onError] receives capture interruptions.
    */
   async start(onError) {
-    if (typeof MediaRecorder === 'undefined') throw new RecordingError('unavailable')
     await this.preview(onError)
+    const context = this.#context
+    const stream = this.#stream
     if (this.#lifetime.signal.aborted) throw new RecordingError('cancelled')
+    if (!context || !stream) throw new RecordingError('deviceMissing')
     try {
-      this.#recorder = new MediaRecorder(this.#stream)
-      this.#recorder.ondataavailable = (event) => {
-        if (!this.#lifetime.signal.aborted && event.data.size > 0) this.#chunks.push(event.data)
+      const source = context.createMediaStreamSource(stream)
+      const processor = context.createScriptProcessor(FRAME_SIZE, 1, 1)
+      processor.onaudioprocess = (event) => {
+        if (this.#lifetime.signal.aborted) return
+        this.#frames.push(new Float32Array(event.inputBuffer.getChannelData(0)))
       }
-      this.#recorder.onerror = () => { this.#interrupted(onError) }
-      this.#recorder.start()
+      source.connect(processor)
+      // A ScriptProcessor only runs while connected to a destination; its own
+      // output is silence and never mixed back into anything audible.
+      processor.connect(context.destination)
+      this.#source = source
+      this.#processor = processor
     } catch (error) { await this.dispose(); throw error }
   }
 
@@ -141,38 +231,43 @@ export class Capture {
   }
 
   /**
-   * Finish capture and resample the recording.
+   * Stop collecting, resample to 16 kHz, and encode a WAV.
    * @param {number} maxDurationSeconds truncates timer overshoot.
    * @returns {Promise<Uint8Array>} canonical WAV bytes.
    */
   async stop(maxDurationSeconds) {
-    const recorder = this.#recorder
     const context = this.#context
-    if (!recorder || !context || recorder.state !== 'recording') {
+    const processor = this.#processor
+    if (!context || !processor || !this.#stream) {
       await this.dispose()
       throw new RecordingError('empty')
     }
     try {
-      await new Promise((resolve, reject) => {
-        recorder.onstop = () => { resolve() }
-        recorder.onerror = () => { reject(new RecordingError('empty')) }
-        recorder.stop()
-      })
-      this.#stream?.getTracks().forEach((track) => { track.stop() })
+      this.#detach()
+      const rate = context.sampleRate
+      const pcm = flattenFrames(this.#frames, maxDurationSeconds * rate)
       this.#lifetime.signal.throwIfAborted()
-      const blob = new Blob(this.#chunks, { type: recorder.mimeType })
-      if (blob.size === 0) throw new RecordingError('empty')
-      const decoded = await context.decodeAudioData(await blob.arrayBuffer())
+      if (pcm.length === 0) throw new RecordingError('tooShort')
+      const samples = rate === SAMPLE_RATE ? pcm : await resample(pcm, rate)
       this.#lifetime.signal.throwIfAborted()
-      const offline = new OfflineAudioContext(1, Math.max(1, Math.floor(Math.min(decoded.duration, maxDurationSeconds) * 16000)), 16000)
-      const source = offline.createBufferSource()
-      source.buffer = decoded
-      source.connect(offline.destination)
-      source.start()
-      const resampled = await offline.startRendering()
-      this.#lifetime.signal.throwIfAborted()
-      return encodeWave(resampled.getChannelData(0))
+      if (tooShort(samples)) throw new RecordingError('tooShort')
+      return encodeWave(samples)
     } finally { await this.dispose() }
+  }
+
+  /** Disconnect the capture graph without touching the microphone or context. */
+  #detach() {
+    const processor = this.#processor
+    const source = this.#source
+    this.#processor = undefined
+    this.#source = undefined
+    if (processor) {
+      processor.onaudioprocess = null
+      try { processor.disconnect() } catch { /* already detached */ }
+    }
+    if (source) {
+      try { source.disconnect() } catch { /* already detached */ }
+    }
   }
 
   /**
@@ -190,13 +285,13 @@ export class Capture {
 
   async #release() {
     this.#lifetime.abort(new RecordingError('cancelled'))
-    if (this.#recorder?.state === 'recording') this.#recorder.stop()
+    this.#detach()
     this.#stream?.getTracks().forEach((track) => { track.stop() })
     this.#stream = undefined
     const context = this.#context
     this.#context = undefined
     this.#analyser = undefined
-    this.#chunks = []
+    this.#frames = []
     try { if (context && context.state !== 'closed') await context.close() }
     finally { this.#onDispose?.() }
   }

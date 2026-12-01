@@ -9,9 +9,11 @@ transcript is inserted into the draft at the caret where recording started so a
 late arrival never overwrites text typed meanwhile. `Alt+V` performs the same
 hold gesture from the keyboard; `Escape` cancels.
 
-Only the browser records. The WAV is sent over the authenticated DSH Web Remote
-to this Host, recognized in memory, and discarded; transcripts are never added
-to the Session until you submit the draft.
+Only the browser records. Capture reads PCM straight from a Web Audio graph —
+no MediaRecorder container, so no `decodeAudioData` step that can reject a good
+take. The WAV is sent over the authenticated DSH Web Remote to this Host,
+recognized in memory, and discarded; transcripts are never added to the Session
+until you submit the draft.
 
 ## Requirements
 
