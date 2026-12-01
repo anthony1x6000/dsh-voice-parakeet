@@ -15,13 +15,35 @@ to the Session until you submit the draft.
 
 ## Requirements
 
-- The Web UI, with a browser that may use the microphone over HTTPS or localhost.
-  A tailnet address such as `http://100.x.y.z:4890` is a secure context in Chrome
-  only where the browser treats the origin as trustworthy; the `dsh-remote`
-  plugin's token URL over Tailscale Serve/`https://*.ts.net` works.
+- The Web UI in a browser, on a page served from a **secure context**: `https://`
+  or `localhost`. A tailnet URL such as `http://100.x.y.z:4890` is not one, and
+  browsers then hide `navigator.mediaDevices` completely — the mic button says
+  the page is on plain HTTP and to open the HTTPS URL. Three ways to get a
+  secure page, no code changes needed for any of them:
+  - `dsh-remote`'s TLS listener: `https://<host>:8443` (self-signed certificate
+    until `tailscale cert` is available).
+  - Tailscale Serve: `sudo tailscale serve --bg --https=4890 http://127.0.0.1:4890`,
+    then open `https://<host>.ts.net:4890`.
+  - An SSH local forward (`ssh -L 4890:127.0.0.1:4890 <host>`), then open
+    `http://127.0.0.1:4890` — loopback is always a secure context.
 - `uv` and `python3` on the Host for the one-time engine setup.
 - About 660 MB of disk for the INT8 model, roughly 2 GB of RAM while the worker
   is loaded (it is released after ten idle minutes).
+
+### When the page must stay on plain HTTP
+
+Chromium can be told to trust one insecure origin, which restores the microphone
+without any server-side change. The origin must be passed exactly as the browser
+sends it, and Chromium only honours the flag with a non-default profile:
+
+```sh
+chromium --user-data-dir=/tmp/dsh-http \
+  --unsafely-treat-insecure-origin-as-secure=http://100.x.y.z:4890 \
+  http://100.x.y.z:4890/?token=...
+```
+
+Safari and Firefox have no equivalent, so iOS devices need one of the HTTPS
+options above.
 
 ## Install
 

@@ -8,6 +8,23 @@ export class RecordingError extends Error {
 }
 
 /**
+ * Why microphone capture cannot start, checked before touching the API.
+ * Browsers only expose `navigator.mediaDevices` in a secure context, so a page
+ * served over plain HTTP has no capture surface at all — a different problem
+ * from a browser too old to have it, and a different fix.
+ * @param {{ secureContext?: boolean, mediaDevices?: unknown }} [env] capability
+ *   overrides for tests; defaults to the live page.
+ * @returns {null | 'insecure' | 'unavailable'} blocking reason, or null when
+ *   capture is possible.
+ */
+export function captureBlock(env = {}) {
+  const secure = env.secureContext ?? globalThis.isSecureContext ?? true
+  if (!secure) return 'insecure'
+  const devices = 'mediaDevices' in env ? env.mediaDevices : globalThis.navigator?.mediaDevices
+  return devices ? null : 'unavailable'
+}
+
+/**
  * Encode mono floating-point samples as canonical PCM16 WAV.
  * @param {Float32Array} samples native-resampled 16 kHz mono samples.
  * @returns {Uint8Array} complete little-endian WAV bytes.
@@ -58,8 +75,9 @@ export class Capture {
    * @param {(error: RecordingError) => void} [onError] receives device interruptions.
    */
   async preview(onError) {
+    const block = captureBlock()
+    if (block) throw new RecordingError(block)
     const devices = navigator.mediaDevices
-    if (!devices) throw new RecordingError('unavailable')
     let stream
     try {
       stream = await devices.getUserMedia({

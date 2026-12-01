@@ -556,6 +556,12 @@ var RecordingError = class extends Error {
     this.kind = kind;
   }
 };
+function captureBlock(env = {}) {
+  const secure = env.secureContext ?? globalThis.isSecureContext ?? true;
+  if (!secure) return "insecure";
+  const devices = "mediaDevices" in env ? env.mediaDevices : globalThis.navigator?.mediaDevices;
+  return devices ? null : "unavailable";
+}
 function encodeWave(samples) {
   const bytes = new Uint8Array(44 + samples.length * 2);
   const view = new DataView(bytes.buffer);
@@ -604,8 +610,9 @@ var Capture = class {
    * @param {(error: RecordingError) => void} [onError] receives device interruptions.
    */
   async preview(onError) {
+    const block = captureBlock();
+    if (block) throw new RecordingError(block);
     const devices = navigator.mediaDevices;
-    if (!devices) throw new RecordingError("unavailable");
     let stream;
     try {
       stream = await devices.getUserMedia({
@@ -833,6 +840,7 @@ var DICTIONARY = {
     dismiss: "Dismiss",
     failed: "Transcription failed: {message}",
     permission: "Microphone access was denied. Allow it for this site and try again.",
+    insecure: "This page is on {origin}, a plain-HTTP origin where browsers withhold the microphone. Open the HTTPS URL or localhost to dictate.",
     unavailable: "This browser cannot record audio.",
     deviceMissing: "No microphone was found.",
     interrupted: "The microphone disconnected.",
@@ -887,6 +895,7 @@ function registerUi(ctx) {
 function errorText(error, t) {
   if (error instanceof RecordingError) {
     if (error.kind === "permission") return t("permission");
+    if (error.kind === "insecure") return t("insecure", { origin: globalThis.location?.origin ?? "an insecure origin" });
     if (error.kind === "unavailable") return t("unavailable");
     if (error.kind === "deviceMissing") return t("deviceMissing");
     if (error.kind === "interrupted") return t("interrupted");
