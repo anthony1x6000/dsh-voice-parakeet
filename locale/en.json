@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Voice dictation (Parakeet)",
-    "description": "Hold the microphone in the composer, speak, and release to insert the transcript. Parakeet TDT 0.6B v3 runs through onnx-asr on the machine hosting DSH, so audio never leaves the host. Hold Alt+V for the same gesture. First use downloads about 640 MB of model weights; recordings are capped at 60 seconds and the recognizer is released after ten idle minutes."
+    "description": "Hold the microphone in the composer, speak, and watch the transcript fill the draft as you talk; release to finalize it. Parakeet TDT 0.6B v3 runs through onnx-asr on the machine hosting DSH, so audio never leaves the host. Hold Alt+V for the same gesture. First use downloads about 640 MB of model weights; recordings are capped at 60 seconds and the recognizer is released after ten idle minutes."
   }
 }

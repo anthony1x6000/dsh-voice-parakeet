@@ -1,6 +1,7 @@
 import speechRemote from '@deepseek-ai/dsh-experimental-api-speech-to-text/remote'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { audioBase64, Capture, RecordingError } from './audio.js'
+import { LIVE_FIRST_MS, liveIntervalMs, liveSpan } from './live.js'
 import { STYLES } from './styles.js'
 
 const NS = 'voice-parakeet'
@@ -136,6 +137,78 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
   const stopMeter = (current) => {
     if (current?.timer) { clearTimeout(current.timer); current.timer = undefined }
     if (current?.meter) { clearInterval(current.meter); current.meter = undefined }
+    if (current?.live?.timer) { clearTimeout(current.live.timer); current.live.timer = undefined }
+    if (current?.live) current.live.active = false
+  }
+
+  const applyLive = (current, text) => {
+    const live = current.live
+    if (!live) return
+    const span = liveSpan({
+      originStart: live.originStart,
+      liveText: live.text,
+      caret: inputActions.captureInsertion(),
+      firstSpan: live.firstSpan,
+    })
+    if (!span || !inputActions.insertText(text, span)) {
+      // The draft moved out from under us (typing, another insertion): stop
+      // rewriting and let the finished take insert once at the caret.
+      live.active = false
+      return
+    }
+    live.text = text
+    live.firstSpan = undefined
+  }
+
+  const replaceLive = (current, text) => {
+    const live = current?.live
+    if (!live || live.text === '') return false
+    const caret = inputActions.captureInsertion()
+    if (!caret) return false
+    const span = { start: live.originStart, end: live.originStart + live.text.length, draftRev: caret.draftRev }
+    if (!inputActions.insertText(text, span)) return false
+    live.text = text
+    return true
+  }
+
+  const clearLive = (current) => {
+    const live = current?.live
+    if (!live || live.text === '') return
+    const caret = inputActions.captureInsertion()
+    if (caret) inputActions.insertText('', { start: live.originStart, end: live.originStart + live.text.length, draftRev: caret.draftRev })
+    live.text = ''
+  }
+
+  const scheduleLive = (current) => {
+    const live = current.live
+    if (!live?.active || current.phase !== 'recording') return
+    live.timer = setTimeout(() => { void livePass(current) }, liveIntervalMs((performance.now() - current.startedAt) / 1000))
+  }
+
+  // Re-transcribe the take so far and rewrite the text this take owns, so the
+  // box fills in while you speak and a better pass corrects an earlier one.
+  const livePass = async (current) => {
+    const live = current.live
+    const run = generation.current
+    if (!live?.active || live.inFlight || current.phase !== 'recording' || active.current !== current) return
+    if (performance.now() - current.startedAt < LIVE_FIRST_MS || current.capture.capturedSamples < current.capture.sampleRate * 0.3) {
+      scheduleLive(current)
+      return
+    }
+    live.inFlight = true
+    try {
+      const audio = await current.capture.snapshot(MAX_SECONDS)
+      if (generation.current !== run || current.phase !== 'recording') return
+      const result = await transcribe({ audioBase64: audioBase64(audio) }, current.abort.signal)
+      if (generation.current !== run || current.phase !== 'recording') return
+      const text = result.ok ? String(result.value?.text ?? '').trim() : ''
+      if (text !== '' && text !== live.text) applyLive(current, text)
+    } catch {
+      // A live pass is advisory: a failed pass leaves the take recording.
+    } finally {
+      live.inFlight = false
+      if (generation.current === run) scheduleLive(current)
+    }
   }
 
   const cancel = () => {
@@ -144,6 +217,7 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
     active.current = undefined
     if (current) {
       stopMeter(current)
+      clearLive(current)
       current.abort.abort()
       void current.capture.dispose().catch(() => undefined)
     }
@@ -157,6 +231,14 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
     setPhase('error'); setMessage(text); setLevel(0); setElapsed(0)
   }
 
+  // A live pass may still be in flight; the speech service handles one request
+  // at a time, so the closing pass waits for it instead of racing it.
+  const settleLive = async (current) => {
+    for (let attempt = 0; attempt < 40 && current.live?.inFlight; attempt++) {
+      await new Promise((resolve) => { setTimeout(resolve, 50) })
+    }
+  }
+
   const finish = async () => {
     const current = active.current
     if (!current || current.phase !== 'recording') return
@@ -165,22 +247,42 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
     setPhase('transcribing'); setLevel(0)
     const run = generation.current
     try {
+      await settleLive(current)
       const audio = await current.capture.stop(MAX_SECONDS)
       if (run !== generation.current) return
       const result = await transcribe({ audioBase64: audioBase64(audio) }, current.abort.signal)
       if (run !== generation.current) return
-      if (!result.ok) { fail(t('failed', { message: result.error?.message ?? 'unknown error' })); return }
-      const text = String(result.value?.text ?? '').trim()
-      if (!text) { fail(t('empty')); return }
-      if (!inputActions.insertText(text, current.span)) {
+      const text = result.ok ? String(result.value?.text ?? '').trim() : ''
+      const shown = current.live?.text ?? ''
+      if (text === '') {
+        // Keep what the live passes already wrote when the closing pass came
+        // back empty or failed: the box is showing what was heard.
+        if (shown === '') {
+          fail(result.ok ? t('empty') : t('failed', { message: result.error?.message ?? 'unknown error' }))
+          return
+        }
+      } else if (shown !== '') {
+        if (!replaceLive(current, text)) {
+          setPending(text)
+          fail(t('conflict'))
+          return
+        }
+      } else if (!inputActions.insertText(text, current.span)) {
         setPending(text)
         fail(t('conflict'))
         return
       }
+      if (current.live) current.live.text = ''
       active.current = undefined
       setPhase('idle'); setMessage(''); setPending(''); setToggle(false)
     } catch (error) {
       if (run !== generation.current) return
+      if (current.live?.text) {
+        current.live.text = ''
+        active.current = undefined
+        setPhase('idle'); setMessage(''); setPending(''); setToggle(false)
+        return
+      }
       fail(errorText(error, t))
     } finally {
       if (active.current === current) active.current = undefined
@@ -192,10 +294,14 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
     const run = generation.current + 1
     generation.current = run
     const capture = createCapture()
+    const insertion = inputActions.captureInsertion()
     const current = {
       capture,
       abort: new AbortController(),
-      span: inputActions.captureInsertion(),
+      span: insertion,
+      // The take owns the text it inserts: `text` is what it has written, and
+      // `firstSpan` is the selection it replaced when it started.
+      live: { active: true, inFlight: false, firstSpan: insertion, originStart: insertion.start, text: '', timer: undefined },
       startedAt: performance.now(),
       phase: 'starting',
       source,
@@ -216,6 +322,7 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
         setLevel(current.capture.amplitude())
         setElapsed((performance.now() - current.startedAt) / 1000)
       }, 60)
+      scheduleLive(current)
       const pressed = press.current
       if (source === 'pointer' && pressed?.released) {
         if (performance.now() - pressed.at >= TAP_MS) { void finish(); return }

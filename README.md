@@ -9,6 +9,15 @@ transcript is inserted into the draft at the caret where recording started so a
 late arrival never overwrites text typed meanwhile. `Alt+V` performs the same
 hold gesture from the keyboard; `Escape` cancels.
 
+**The draft fills in as you speak.** While the take is open, the plugin
+re-transcribes everything captured so far every second or two and rewrites the
+text that take owns, so an early rough pass is corrected by the next one instead
+of piling up. The final pass on release replaces it with the whole take's
+transcript. Because the composer face is insert-only, the take owns one range —
+the text it inserted at the caret — and every update splices over that range;
+typing elsewhere in the draft stops live rewriting (the take then inserts once
+at the caret on release) rather than fighting you.
+
 Only the browser records. Capture reads PCM straight from a Web Audio graph —
 no MediaRecorder container, so no `decodeAudioData` step that can reject a good
 take. The WAV is sent over the authenticated DSH Web Remote to this Host,

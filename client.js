@@ -630,6 +630,13 @@ async function resample(samples, rate) {
   const rendered = await offline.startRendering();
   return rendered.getChannelData(0);
 }
+async function encodeCollected(frames, rate, maxDurationSeconds = Infinity) {
+  const pcm = flattenFrames(frames, maxDurationSeconds * rate);
+  if (pcm.length === 0) throw new RecordingError("tooShort");
+  const samples = rate === SAMPLE_RATE ? pcm : await resample(pcm, rate);
+  if (tooShort(samples)) throw new RecordingError("tooShort");
+  return encodeWave(samples);
+}
 var Capture = class {
   #stream;
   #context;
@@ -749,17 +756,31 @@ var Capture = class {
     }
     try {
       this.#detach();
-      const rate = context.sampleRate;
-      const pcm = flattenFrames(this.#frames, maxDurationSeconds * rate);
-      this.#lifetime.signal.throwIfAborted();
-      if (pcm.length === 0) throw new RecordingError("tooShort");
-      const samples = rate === SAMPLE_RATE ? pcm : await resample(pcm, rate);
-      this.#lifetime.signal.throwIfAborted();
-      if (tooShort(samples)) throw new RecordingError("tooShort");
-      return encodeWave(samples);
+      return await encodeCollected(this.#frames, context.sampleRate, maxDurationSeconds);
     } finally {
       await this.dispose();
     }
+  }
+  /**
+   * Encode everything captured so far without stopping the take, for a live
+   * transcription pass that runs while the microphone is still open.
+   * @param {number} [maxDurationSeconds] truncation for the live window.
+   * @returns {Promise<Uint8Array>} canonical WAV bytes of the take so far.
+   */
+  async snapshot(maxDurationSeconds = Infinity) {
+    const context = this.#context;
+    if (!context) throw new RecordingError("empty");
+    return encodeCollected(this.#frames.slice(), context.sampleRate, maxDurationSeconds);
+  }
+  /** @returns {number} samples captured so far at the context rate. */
+  get capturedSamples() {
+    let total = 0;
+    for (const frame of this.#frames) total += frame.length;
+    return total;
+  }
+  /** @returns {number} the capture context rate, or the recognizer rate before start. */
+  get sampleRate() {
+    return this.#context?.sampleRate ?? SAMPLE_RATE;
   }
   /** Disconnect the capture graph without touching the microphone or context. */
   #detach() {
@@ -812,6 +833,27 @@ var Capture = class {
     }
   }
 };
+
+// client/live.js
+var LIVE_FIRST_MS = 900;
+var LIVE_MIN_INTERVAL_MS = 1400;
+var LIVE_INTERVAL_RATIO = 180;
+function liveIntervalMs(audioSeconds, minMs = LIVE_MIN_INTERVAL_MS, ratio = LIVE_INTERVAL_RATIO) {
+  const seconds = Number.isFinite(audioSeconds) && audioSeconds > 0 ? audioSeconds : 0;
+  return Math.max(minMs, Math.round(seconds * ratio));
+}
+function liveSpan({ originStart, liveText, caret, firstSpan }) {
+  if (!caret || typeof caret.draftRev !== "number") return null;
+  if (liveText === "") {
+    if (!firstSpan) return null;
+    return { start: firstSpan.start, end: firstSpan.end, draftRev: caret.draftRev };
+  }
+  const end = originStart + liveText.length;
+  const atEnd = caret.start === end && caret.end === end;
+  const atStart = caret.start === originStart && caret.end === originStart;
+  if (!atEnd && !atStart) return null;
+  return { start: originStart, end, draftRev: caret.draftRev };
+}
 
 // client/styles.js
 var STYLES = `
@@ -1001,6 +1043,73 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
       clearInterval(current.meter);
       current.meter = void 0;
     }
+    if (current?.live?.timer) {
+      clearTimeout(current.live.timer);
+      current.live.timer = void 0;
+    }
+    if (current?.live) current.live.active = false;
+  };
+  const applyLive = (current, text) => {
+    const live = current.live;
+    if (!live) return;
+    const span = liveSpan({
+      originStart: live.originStart,
+      liveText: live.text,
+      caret: inputActions.captureInsertion(),
+      firstSpan: live.firstSpan
+    });
+    if (!span || !inputActions.insertText(text, span)) {
+      live.active = false;
+      return;
+    }
+    live.text = text;
+    live.firstSpan = void 0;
+  };
+  const replaceLive = (current, text) => {
+    const live = current?.live;
+    if (!live || live.text === "") return false;
+    const caret = inputActions.captureInsertion();
+    if (!caret) return false;
+    const span = { start: live.originStart, end: live.originStart + live.text.length, draftRev: caret.draftRev };
+    if (!inputActions.insertText(text, span)) return false;
+    live.text = text;
+    return true;
+  };
+  const clearLive = (current) => {
+    const live = current?.live;
+    if (!live || live.text === "") return;
+    const caret = inputActions.captureInsertion();
+    if (caret) inputActions.insertText("", { start: live.originStart, end: live.originStart + live.text.length, draftRev: caret.draftRev });
+    live.text = "";
+  };
+  const scheduleLive = (current) => {
+    const live = current.live;
+    if (!live?.active || current.phase !== "recording") return;
+    live.timer = setTimeout(() => {
+      void livePass(current);
+    }, liveIntervalMs((performance.now() - current.startedAt) / 1e3));
+  };
+  const livePass = async (current) => {
+    const live = current.live;
+    const run = generation.current;
+    if (!live?.active || live.inFlight || current.phase !== "recording" || active.current !== current) return;
+    if (performance.now() - current.startedAt < LIVE_FIRST_MS || current.capture.capturedSamples < current.capture.sampleRate * 0.3) {
+      scheduleLive(current);
+      return;
+    }
+    live.inFlight = true;
+    try {
+      const audio = await current.capture.snapshot(MAX_SECONDS);
+      if (generation.current !== run || current.phase !== "recording") return;
+      const result = await transcribe({ audioBase64: audioBase64(audio) }, current.abort.signal);
+      if (generation.current !== run || current.phase !== "recording") return;
+      const text = result.ok ? String(result.value?.text ?? "").trim() : "";
+      if (text !== "" && text !== live.text) applyLive(current, text);
+    } catch {
+    } finally {
+      live.inFlight = false;
+      if (generation.current === run) scheduleLive(current);
+    }
   };
   const cancel = () => {
     generation.current += 1;
@@ -1008,6 +1117,7 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
     active.current = void 0;
     if (current) {
       stopMeter(current);
+      clearLive(current);
       current.abort.abort();
       void current.capture.dispose().catch(() => void 0);
     }
@@ -1027,6 +1137,13 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
     setLevel(0);
     setElapsed(0);
   };
+  const settleLive = async (current) => {
+    for (let attempt = 0; attempt < 40 && current.live?.inFlight; attempt++) {
+      await new Promise((resolve) => {
+        setTimeout(resolve, 50);
+      });
+    }
+  };
   const finish = async () => {
     const current = active.current;
     if (!current || current.phase !== "recording") return;
@@ -1036,24 +1153,30 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
     setLevel(0);
     const run = generation.current;
     try {
+      await settleLive(current);
       const audio = await current.capture.stop(MAX_SECONDS);
       if (run !== generation.current) return;
       const result = await transcribe({ audioBase64: audioBase64(audio) }, current.abort.signal);
       if (run !== generation.current) return;
-      if (!result.ok) {
-        fail(t("failed", { message: result.error?.message ?? "unknown error" }));
-        return;
-      }
-      const text = String(result.value?.text ?? "").trim();
-      if (!text) {
-        fail(t("empty"));
-        return;
-      }
-      if (!inputActions.insertText(text, current.span)) {
+      const text = result.ok ? String(result.value?.text ?? "").trim() : "";
+      const shown = current.live?.text ?? "";
+      if (text === "") {
+        if (shown === "") {
+          fail(result.ok ? t("empty") : t("failed", { message: result.error?.message ?? "unknown error" }));
+          return;
+        }
+      } else if (shown !== "") {
+        if (!replaceLive(current, text)) {
+          setPending(text);
+          fail(t("conflict"));
+          return;
+        }
+      } else if (!inputActions.insertText(text, current.span)) {
         setPending(text);
         fail(t("conflict"));
         return;
       }
+      if (current.live) current.live.text = "";
       active.current = void 0;
       setPhase("idle");
       setMessage("");
@@ -1061,6 +1184,15 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
       setToggle(false);
     } catch (error) {
       if (run !== generation.current) return;
+      if (current.live?.text) {
+        current.live.text = "";
+        active.current = void 0;
+        setPhase("idle");
+        setMessage("");
+        setPending("");
+        setToggle(false);
+        return;
+      }
       fail(errorText(error, t));
     } finally {
       if (active.current === current) active.current = void 0;
@@ -1071,10 +1203,14 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
     const run = generation.current + 1;
     generation.current = run;
     const capture = createCapture();
+    const insertion = inputActions.captureInsertion();
     const current = {
       capture,
       abort: new AbortController(),
-      span: inputActions.captureInsertion(),
+      span: insertion,
+      // The take owns the text it inserts: `text` is what it has written, and
+      // `firstSpan` is the selection it replaced when it started.
+      live: { active: true, inFlight: false, firstSpan: insertion, originStart: insertion.start, text: "", timer: void 0 },
       startedAt: performance.now(),
       phase: "starting",
       source
@@ -1102,6 +1238,7 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
         setLevel(current.capture.amplitude());
         setElapsed((performance.now() - current.startedAt) / 1e3);
       }, 60);
+      scheduleLive(current);
       const pressed = press.current;
       if (source === "pointer" && pressed?.released) {
         if (performance.now() - pressed.at >= TAP_MS) {

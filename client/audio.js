@@ -135,6 +135,21 @@ async function resample(samples, rate) {
   return rendered.getChannelData(0)
 }
 
+/**
+ * Share one encode path between the finished take and a live snapshot.
+ * @param {Float32Array[]} frames captured PCM at the context rate.
+ * @param {number} rate the context's sample rate.
+ * @param {number} [maxDurationSeconds] truncation.
+ * @returns {Promise<Uint8Array>} canonical WAV bytes.
+ */
+async function encodeCollected(frames, rate, maxDurationSeconds = Infinity) {
+  const pcm = flattenFrames(frames, maxDurationSeconds * rate)
+  if (pcm.length === 0) throw new RecordingError('tooShort')
+  const samples = rate === SAMPLE_RATE ? pcm : await resample(pcm, rate)
+  if (tooShort(samples)) throw new RecordingError('tooShort')
+  return encodeWave(samples)
+}
+
 /** One microphone acquisition: a live graph for the level meter, PCM for the Remote. */
 export class Capture {
   #stream
@@ -252,15 +267,32 @@ export class Capture {
     }
     try {
       this.#detach()
-      const rate = context.sampleRate
-      const pcm = flattenFrames(this.#frames, maxDurationSeconds * rate)
-      this.#lifetime.signal.throwIfAborted()
-      if (pcm.length === 0) throw new RecordingError('tooShort')
-      const samples = rate === SAMPLE_RATE ? pcm : await resample(pcm, rate)
-      this.#lifetime.signal.throwIfAborted()
-      if (tooShort(samples)) throw new RecordingError('tooShort')
-      return encodeWave(samples)
+      return await encodeCollected(this.#frames, context.sampleRate, maxDurationSeconds)
     } finally { await this.dispose() }
+  }
+
+  /**
+   * Encode everything captured so far without stopping the take, for a live
+   * transcription pass that runs while the microphone is still open.
+   * @param {number} [maxDurationSeconds] truncation for the live window.
+   * @returns {Promise<Uint8Array>} canonical WAV bytes of the take so far.
+   */
+  async snapshot(maxDurationSeconds = Infinity) {
+    const context = this.#context
+    if (!context) throw new RecordingError('empty')
+    return encodeCollected(this.#frames.slice(), context.sampleRate, maxDurationSeconds)
+  }
+
+  /** @returns {number} samples captured so far at the context rate. */
+  get capturedSamples() {
+    let total = 0
+    for (const frame of this.#frames) total += frame.length
+    return total
+  }
+
+  /** @returns {number} the capture context rate, or the recognizer rate before start. */
+  get sampleRate() {
+    return this.#context?.sampleRate ?? SAMPLE_RATE
   }
 
   /** Disconnect the capture graph without touching the microphone or context. */
