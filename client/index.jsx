@@ -4,23 +4,22 @@ import { audioBase64, Capture, RecordingError } from './audio.js'
 import { MAX_SECONDS, recordingNotice } from './limits.js'
 import { LIVE_FIRST_MS, liveIntervalMs, liveSpan } from './live.js'
 import { STYLES } from './styles.js'
+import { micAction } from './toggle.js'
 
 const NS = 'voice-parakeet'
-const TAP_MS = 350
 const DICTIONARY = {
   en: {
-    dictate: 'Hold to talk',
-    hotkey: 'Hold Alt+V to dictate, release to transcribe',
+    dictate: 'Dictate',
+    hotkey: 'Click to start and stop; Alt+V does the same; Escape cancels',
     request: 'Requesting microphone…',
-    release: 'Release to transcribe',
-    recording: 'Recording… click the mic to stop',
-    longTake: 'Long take — release when you are done; the transcript is finalized then.',
-    limitSoon: 'Recording stops in {seconds}s — release to keep this take.',
+    recording: 'Recording — click the mic to stop',
+    longTake: 'Long take — click stop when you are done.',
+    limitSoon: 'Recording stops in {seconds}s — click stop to keep this take.',
     transcribing: 'Transcribing…',
     cancel: 'Cancel recording',
     stop: 'Stop and transcribe',
     empty: 'No speech was detected.',
-    tooShort: 'Recording was too short — hold the mic while you speak.',
+    tooShort: 'Recording was too short — let it run while you speak.',
     conflict: 'The draft changed; insert the transcript manually.',
     insert: 'Insert',
     dismiss: 'Dismiss',
@@ -120,15 +119,11 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
   const [pending, setPending] = useState('')
   const [level, setLevel] = useState(0)
   const [elapsed, setElapsed] = useState(0)
-  const [toggle, setToggle] = useState(false)
   const active = useRef()
-  const press = useRef()
   const generation = useRef(0)
   const phaseRef = useRef('idle')
-  const toggleRef = useRef(false)
   const handlers = useRef({})
   phaseRef.current = phase
-  toggleRef.current = toggle
   const expanded = phase !== 'idle'
 
   useLayoutEffect(() => {
@@ -223,7 +218,7 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
       current.abort.abort()
       void current.capture.dispose().catch(() => undefined)
     }
-    setPhase('idle'); setMessage(''); setPending(''); setToggle(false); setLevel(0); setElapsed(0)
+    setPhase('idle'); setMessage(''); setPending(''); setLevel(0); setElapsed(0)
   }
 
   const fail = (text) => {
@@ -276,13 +271,13 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
       }
       if (current.live) current.live.text = ''
       active.current = undefined
-      setPhase('idle'); setMessage(''); setPending(''); setToggle(false)
+      setPhase('idle'); setMessage(''); setPending('')
     } catch (error) {
       if (run !== generation.current) return
       if (current.live?.text) {
         current.live.text = ''
         active.current = undefined
-        setPhase('idle'); setMessage(''); setPending(''); setToggle(false)
+        setPhase('idle'); setMessage(''); setPending('')
         return
       }
       fail(errorText(error, t))
@@ -291,8 +286,8 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
     }
   }
 
-  const start = async (source = 'pointer') => {
-    if (locked || phaseRef.current === 'recording' || phaseRef.current === 'starting' || phaseRef.current === 'transcribing') return
+  const start = async () => {
+    if (locked || micAction(phaseRef.current) !== 'start') return
     const run = generation.current + 1
     generation.current = run
     const capture = createCapture()
@@ -306,10 +301,9 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
       live: { active: true, inFlight: false, firstSpan: insertion, originStart: insertion.start, text: '', timer: undefined },
       startedAt: performance.now(),
       phase: 'starting',
-      source,
     }
     active.current = current
-    setPhase('starting'); setMessage(''); setPending(''); setToggle(false); setLevel(0); setElapsed(0)
+    setPhase('starting'); setMessage(''); setPending(''); setLevel(0); setElapsed(0)
     try {
       await capture.start((error) => {
         if (active.current !== current) return
@@ -325,89 +319,66 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
         setElapsed((performance.now() - current.startedAt) / 1000)
       }, 60)
       scheduleLive(current)
-      const pressed = press.current
-      if (source === 'pointer' && pressed?.released) {
-        if (performance.now() - pressed.at >= TAP_MS) { void finish(); return }
-        setToggle(true)
-      }
     } catch (error) {
       if (generation.current !== run) return
       fail(errorText(error, t))
     }
   }
 
-  const release = () => {
-    const current = press.current
-    // A keyboard take ends on keyup, not because a mouse button was released
-    // somewhere else on the page.
-    if (!current || current.source !== 'pointer' || current.released) return
-    current.released = true
-    const recording = active.current
-    if (!recording || recording.phase !== 'recording') return
-    if (performance.now() - current.at >= TAP_MS) { void finish(); return }
-    setToggle(true)
+  // One press opens a take and the next closes it; the intent comes from the
+  // press, never from a release, so letting go cannot end what it started.
+  const toggleRecording = () => {
+    const action = micAction(phaseRef.current)
+    if (action === 'stop') void finish()
+    else if (action === 'start') void start()
   }
 
   const onPointerDown = (event) => {
     if (event.button !== 0) return
+    // Keep the caret in the composer: the take inserts at the insertion point
+    // it captured, which is where the user was typing.
     event.preventDefault()
-    if (phaseRef.current === 'recording' && toggleRef.current) { void finish(); return }
-    if (phaseRef.current === 'recording' || phaseRef.current === 'starting' || phaseRef.current === 'transcribing') return
-    press.current = { at: performance.now(), released: false, source: 'pointer' }
-    void start('pointer')
+    toggleRecording()
   }
 
+  // A pointer press was already handled on pointerdown; `detail === 0` is a
+  // keyboard activation (Enter or Space on the focused button).
   const onKeyClick = (event) => {
     if (event.detail !== 0) return
-    if (phaseRef.current === 'recording') { void finish(); return }
-    if (phaseRef.current === 'idle' || phaseRef.current === 'error') void start('keyboard')
+    toggleRecording()
   }
 
-  handlers.current = { start, finish, cancel, release }
+  handlers.current = { toggle: toggleRecording, finish, cancel }
 
   useEffect(() => {
     const onKeyDown = (event) => {
       if (event.key === 'Escape' && phaseRef.current !== 'idle') { event.preventDefault(); handlers.current.cancel(); return }
       if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.key.toLowerCase() === 'v') {
+        // Alt+V toggles exactly like the button; holding the chord does not
+        // count as repeated presses.
         if (event.repeat) return
-        if (phaseRef.current === 'idle' || phaseRef.current === 'error') {
-          event.preventDefault()
-          press.current = { at: performance.now(), released: false, source: 'keyboard' }
-          void handlers.current.start('keyboard')
-        }
-      }
-    }
-    const onKeyUp = (event) => {
-      if (event.key === 'Escape') return
-      if ((event.key.toLowerCase() === 'v' || event.key === 'Alt') && phaseRef.current === 'recording') {
         event.preventDefault()
-        void handlers.current.finish()
+        handlers.current.toggle()
       }
     }
-    const onBlur = () => { if (phaseRef.current !== 'idle' && phaseRef.current !== 'error') handlers.current.cancel() }
-    const onVisibility = () => { if (document.hidden && phaseRef.current !== 'idle' && phaseRef.current !== 'error') handlers.current.cancel() }
-    const onPointerUp = () => handlers.current.release()
-    const onPointerCancel = () => handlers.current.cancel()
-    window.addEventListener('pointerup', onPointerUp)
-    window.addEventListener('pointercancel', onPointerCancel)
-    window.addEventListener('blur', onBlur)
+    // Walking away finalizes the take instead of dropping it: the microphone
+    // stops and what was captured still becomes a transcript.
+    const onLeave = () => { if (phaseRef.current === 'recording') void handlers.current.finish() }
+    const onVisibility = () => { if (document.hidden) onLeave() }
+    window.addEventListener('blur', onLeave)
     document.addEventListener('visibilitychange', onVisibility)
     document.addEventListener('keydown', onKeyDown)
-    document.addEventListener('keyup', onKeyUp)
     return () => {
-      window.removeEventListener('pointerup', onPointerUp)
-      window.removeEventListener('pointercancel', onPointerCancel)
-      window.removeEventListener('blur', onBlur)
+      window.removeEventListener('blur', onLeave)
       document.removeEventListener('visibilitychange', onVisibility)
       document.removeEventListener('keydown', onKeyDown)
-      document.removeEventListener('keyup', onKeyUp)
       handlers.current.cancel()
     }
   }, [sessionId])
 
   if (!expanded) {
     return <button type="button" className="vp-trigger" disabled={locked}
-      data-recording={phase === 'recording'} title={`${t('dictate')} — ${t('hotkey')}`}
+      title={`${t('dictate')} — ${t('hotkey')}`}
       aria-label={`${t('dictate')}. ${t('hotkey')}`}
       onPointerDown={onPointerDown} onClick={onKeyClick}>
       <MicIcon />
@@ -419,7 +390,7 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
     : phase === 'recording'
       ? notice.kind === 'ending' ? t('limitSoon', { seconds: notice.remaining })
         : notice.kind === 'long' ? t('longTake')
-          : toggle ? t('recording') : t('release')
+          : t('recording')
       : phase === 'transcribing' ? t('transcribing')
         : message
 

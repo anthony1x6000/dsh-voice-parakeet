@@ -7,7 +7,7 @@ test('an ordinary take gets no notice', () => {
   assert.deepEqual(recordingNotice(SOFT_SECONDS - 1), { kind: 'ok' })
 })
 
-test('a long take says the transcript is finalized on release', () => {
+test('a long take says the transcript is finalized when the take stops', () => {
   assert.deepEqual(recordingNotice(SOFT_SECONDS), { kind: 'long' })
   assert.deepEqual(recordingNotice(MAX_SECONDS - WARN_SECONDS - 1), { kind: 'long' })
 })

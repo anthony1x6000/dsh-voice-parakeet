@@ -12,8 +12,8 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 
 /**
  * Register Parakeet TDT 0.6B v3 as a speech-to-text provider. The browser
- * half mounts the authenticated `speech` Remote and renders hold-to-talk in
- * the composer; every sample stays on this Host.
+ * half mounts the authenticated `speech` Remote and renders the toggle-to-talk
+ * microphone in the composer; every sample stays on this Host.
  */
 export function apply(ctx, config = {}) {
   const resolved = resolveConfig(config, {

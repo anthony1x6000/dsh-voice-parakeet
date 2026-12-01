@@ -8,18 +8,6 @@ export const STYLES = `
 }
 .vp-trigger:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
 .vp-trigger:disabled { opacity: 0.4; cursor: default; }
-.vp-trigger[data-recording='true'] { color: var(--dsw-alias-state-error-primary); }
-.vp-trigger[data-recording='true']::after {
-  content: ''; position: absolute; width: 28px; height: 28px; border-radius: 50%;
-  border: 1.5px solid var(--dsw-alias-state-error-primary);
-  animation: vp-pulse 1.4s ease-out infinite;
-}
-.vp-trigger { position: relative; }
-@keyframes vp-pulse {
-  0% { transform: scale(0.9); opacity: 0.75; }
-  70% { transform: scale(1.35); opacity: 0; }
-  100% { transform: scale(1.35); opacity: 0; }
-}
 .vp-row { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; min-height: 34px; }
 .vp-round {
   display: inline-flex; align-items: center; justify-content: center;
