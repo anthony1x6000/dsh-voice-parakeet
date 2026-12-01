@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { encodeWave, audioBase64 } from '../client/audio.js'
+import { captureBlock, encodeWave, audioBase64 } from '../client/audio.js'
 
 test('encodes float samples as a 16 kHz mono PCM16 WAV', () => {
   const wav = encodeWave(Float32Array.from([0, 0.5, -0.5]))
@@ -26,4 +26,16 @@ test('encodes canonical base64 without a data URL prefix', () => {
   const encoded = audioBase64(wav)
   assert.equal(encoded, Buffer.from(wav).toString('base64'))
   assert.ok(!encoded.startsWith('data:'))
+})
+
+test('a plain-HTTP page is reported as insecure, not as a broken browser', () => {
+  // Browsers never expose navigator.mediaDevices outside a secure context, so
+  // "no devices" and "no microphone API at all" must not share a message.
+  assert.equal(captureBlock({ secureContext: false, mediaDevices: {} }), 'insecure')
+  assert.equal(captureBlock({ secureContext: false, mediaDevices: undefined }), 'insecure')
+})
+
+test('a secure page without the microphone API is unavailable, and a capable page passes', () => {
+  assert.equal(captureBlock({ secureContext: true, mediaDevices: undefined }), 'unavailable')
+  assert.equal(captureBlock({ secureContext: true, mediaDevices: {} }), null)
 })
