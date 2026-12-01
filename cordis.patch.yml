@@ -14,3 +14,5 @@
         quantization: int8
         threads: 2
         idleTimeoutMs: 600000
+        maxDurationSeconds: 600
+        stripFillers: true

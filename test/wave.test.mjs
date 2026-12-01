@@ -28,7 +28,12 @@ test('rejects a truncated payload', () => {
 
 test('rejects a recording over the duration limit', () => {
   const audio = encodeWave(samples(new Array(16000 * 2 + 1).fill(0)))
-  assert.throws(() => validateWave(audio, 2), /duration/)
+  assert.throws(() => validateWave(audio, 2), /recording limit/)
+})
+
+test('a zero limit accepts any length', () => {
+  const audio = encodeWave(samples(new Array(16000 * 3).fill(0)))
+  assert.deepEqual(validateWave(audio, 0), { durationSeconds: 3 })
 })
 
 test('rejects non-WAV input', () => {

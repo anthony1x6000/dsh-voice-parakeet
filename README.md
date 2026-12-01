@@ -114,9 +114,24 @@ Edit the `voice-parakeet` row in the profile's `cordis.patch.yml`:
 | `threads` | `2` | ONNX Runtime intra-op threads |
 | `startupTimeoutMs` | `600000` | First request may include a cold model load |
 | `idleTimeoutMs` | `600000` | Kill the worker after this idle time; `0` keeps it |
-| `maxDurationSeconds` | `120` | Rejected recordings above this length |
+| `maxDurationSeconds` | `600` | Recording ceiling in seconds; `0` removes it |
+| `stripFillers` | `true` | Drop filler words from every transcript |
+| `fillers` | `um, uh, er, erm, ah, yeah` | Words treated as fillers; `null` keeps them all |
 
-The UI caps a single hold at 60 seconds and shows a level meter while recording.
+Fillers are removed on the Host, so live text and the final transcript agree:
+`um`, `uh`, `er`, `erm`, `ah` and `yeah` are dropped by default, along with the
+punctuation they drag along, and a sentence that opened with one stays
+capitalized. Set `stripFillers: false` to keep every word, or `fillers: [...]`
+to choose your own list (`fillers: null` keeps them all).
+
+A take has no practical short cap: `maxDurationSeconds` defaults to ten
+minutes, the label warns once a take passes two minutes, and the last thirty
+seconds before the ceiling count down in the label before the take stops.
+`maxDurationSeconds: 0` removes the ceiling entirely, which only makes sense on
+a machine with the RAM and CPU time for the whole recording — the WAV is sent in
+one request at the end, so ten minutes is about 19 MB of base64 and roughly a
+minute of CPU inference.
+
 
 ## Limits
 
