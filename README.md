@@ -40,7 +40,8 @@ until you submit the draft.
     then open `https://<host>.ts.net:4890`.
   - An SSH local forward (`ssh -L 4890:127.0.0.1:4890 <host>`), then open
     `http://127.0.0.1:4890` — loopback is always a secure context.
-- `uv` and `python3` on the Host for the one-time engine setup.
+- `uv` and `python3` on the Host. The plugin sets up its own engine from them
+  (see Install); without `uv` the first take reports the install hint instead.
 - About 660 MB of disk for the INT8 model, roughly 2 GB of RAM while the worker
   is loaded (it is released after ten idle minutes).
 
@@ -93,16 +94,21 @@ exist, before the mic button can work.
 
 ## Install
 
-```sh
-# 1. Prepare the Host engine (idempotent; downloads weights once).
-node scripts/setup-engine.mjs
+Install this directory as a profile bundle, then enable it in Settings → Plugins
+if needed. Nothing else needs enabling.
 
-# 2. Install this directory as a profile bundle, then enable it in
-#    Settings → Plugins if needed.
+The plugin prepares its own Host engine when DSH loads it: it creates the venv,
+installs onnx-asr and downloads the INT8 weights in the background. A take made
+before that finishes waits for it instead of failing. The first run therefore
+takes a few minutes and about 660 MB of disk. The DSH log shows progress.
+
+To do the same work now with output on the terminal, run:
+
+```sh
+node scripts/setup-engine.mjs
 ```
 
-The bundle supplies the experimental speech-to-text service, its authenticated
-Web Remote, and the provider. Nothing else needs enabling.
+Both paths are idempotent: finished steps are reused.
 
 ## Configuration
 
@@ -111,7 +117,8 @@ Edit the `voice-parakeet` row in the profile's `cordis.patch.yml`:
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `dataRoot` | `~/.dsh/voice-parakeet` | Venv, Hugging Face cache and worker data |
-| `pythonPath` | `<dataRoot>/venv/bin/python` | Interpreter with `onnx-asr` installed |
+| `pythonPath` | `<dataRoot>/venv/bin/python` | Interpreter with `onnx-asr` installed; a custom path is never installed into |
+| `autoInstall` | `true` | Prepare the default engine on load; `false` leaves installing to `scripts/setup-engine.mjs` |
 | `model` | `nemo-parakeet-tdt-0.6b-v3` | onnx-asr model name or local directory |
 | `quantization` | `int8` | `int8`, `fp32`, or empty for the checkpoint default |
 | `threads` | `2` | ONNX Runtime intra-op threads |

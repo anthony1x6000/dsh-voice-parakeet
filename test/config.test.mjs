@@ -52,3 +52,15 @@ test('filler removal is on by default and configurable', () => {
   assert.deepEqual(resolveConfig({ fillers: ['well'] }, base).fillers, ['well'])
   assert.deepEqual(resolveConfig({ fillers: null }, base).fillers, [], 'null keeps every word')
 })
+
+test('the default interpreter is managed and installs itself unless disabled', () => {
+  const config = resolveConfig({}, base)
+  assert.equal(config.managedEngine, true)
+  assert.equal(config.autoInstall, true)
+  assert.equal(resolveConfig({ autoInstall: false }, base).autoInstall, false)
+})
+
+test('a custom interpreter is never replaced by the installer', () => {
+  const config = resolveConfig({ pythonPath: '/usr/bin/python3' }, base)
+  assert.equal(config.managedEngine, false)
+})

@@ -65,3 +65,40 @@ test('dispose closes the engine once', async () => {
   await instance.dispose()
   assert.equal(closed, 1)
 })
+
+test('prepares the engine before the first transcription', async () => {
+  const order = []
+  const instance = createProvider({
+    config: { language: 'auto' },
+    engine: {
+      transcribe: async () => {
+        order.push('transcribe')
+        return { text: 'ok', inferenceSeconds: 0 }
+      },
+      close: async () => {},
+    },
+    ensure: async () => { order.push('ensure') },
+  })
+  await instance.transcribe({ audio, language: 'auto' }, new AbortController().signal)
+  assert.deepEqual(order, ['ensure', 'transcribe'])
+})
+
+test('reports an install failure without reaching the engine', async () => {
+  let transcribed = false
+  const instance = createProvider({
+    config: { language: 'auto' },
+    engine: {
+      transcribe: async () => {
+        transcribed = true
+        return { text: '', inferenceSeconds: 0 }
+      },
+      close: async () => {},
+    },
+    ensure: async () => { throw new Error('uv is required to install the recognition engine') },
+  })
+  await assert.rejects(
+    () => instance.transcribe({ audio, language: 'auto' }, new AbortController().signal),
+    /uv is required/,
+  )
+  assert.equal(transcribed, false)
+})

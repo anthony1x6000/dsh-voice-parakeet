@@ -3,6 +3,7 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { resolveConfig } from './lib/config.mjs'
+import { ensureEngine } from './lib/install.mjs'
 import { createProvider } from './lib/provider.mjs'
 
 export const name = 'dsh-voice-parakeet'
@@ -20,7 +21,9 @@ export function apply(ctx, config = {}) {
     home: process.env.DSH_HOME || join(process.env.HOME || homedir(), '.dsh'),
     packageRoot: HERE,
   })
-  const provider = createProvider({ config: resolved, logger: ctx.logger })
+  const installable = resolved.managedEngine && resolved.autoInstall
+  const ensure = installable ? () => ensureEngine({ config: resolved, logger: ctx.logger }) : undefined
+  const provider = createProvider({ config: resolved, logger: ctx.logger, ensure })
   ctx.effect(() => {
     const dispose = ctx.speechToText.register(provider)
     return async () => {
@@ -28,7 +31,12 @@ export function apply(ctx, config = {}) {
       await provider.dispose()
     }
   })
-  if (!existsSync(resolved.pythonPath)) {
+  if (ensure) {
+    ensure().then(
+      () => ctx.logger?.info?.(`[voice-parakeet] recognition engine ready (model ${resolved.model}, worker ${resolved.pythonPath})`),
+      (error) => ctx.logger?.warn?.(`[voice-parakeet] recognition engine is not ready: ${error.message}; the next take retries`),
+    )
+  } else if (!existsSync(resolved.pythonPath)) {
     ctx.logger?.warn?.(`[voice-parakeet] recognition engine is not installed; run: node ${join(HERE, 'scripts', 'setup-engine.mjs')}`)
   } else {
     ctx.logger?.info?.(`[voice-parakeet] Parakeet provider registered (model ${resolved.model}, worker ${resolved.pythonPath})`)
