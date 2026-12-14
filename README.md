@@ -17,9 +17,12 @@ re-transcribes everything captured so far every second or two and rewrites the
 text that take owns, so an early rough pass is corrected by the next one instead
 of piling up. The final pass when you stop replaces it with the whole take's
 transcript. Because the composer face is insert-only, the take owns one range —
-the text it inserted at the caret — and every update splices over that range;
-typing elsewhere in the draft stops live rewriting (the take then inserts once
-at the caret when you stop) rather than fighting you.
+but that range is found by its text, not by its old offsets: you can edit the
+draft while the take is still recording, and typing elsewhere moves the range
+instead of breaking it. Edit the transcript itself and the take keeps your
+words, then only appends the tail a later pass adds; a correction is never
+appended as a duplicate, and a pass that no longer fits leaves the draft
+exactly as you typed it.
 
 Only the browser records. Capture reads PCM straight from a Web Audio graph —
 no MediaRecorder container, so no `decodeAudioData` step that can reject a good
