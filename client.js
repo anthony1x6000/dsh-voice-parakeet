@@ -859,17 +859,40 @@ function liveIntervalMs(audioSeconds, minMs = LIVE_MIN_INTERVAL_MS, ratio = LIVE
   const seconds = Number.isFinite(audioSeconds) && audioSeconds > 0 ? audioSeconds : 0;
   return Math.max(minMs, Math.round(seconds * ratio));
 }
-function liveSpan({ originStart, liveText, caret, firstSpan }) {
-  if (!caret || typeof caret.draftRev !== "number") return null;
-  if (liveText === "") {
-    if (!firstSpan) return null;
-    return { start: firstSpan.start, end: firstSpan.end, draftRev: caret.draftRev };
+function draftEdit(previousDraft, draft) {
+  const previous = String(previousDraft ?? "");
+  const next = String(draft ?? "");
+  const limit = Math.min(previous.length, next.length);
+  let start = 0;
+  while (start < limit && previous[start] === next[start]) start += 1;
+  let tail = 0;
+  while (tail < limit - start && previous[previous.length - 1 - tail] === next[next.length - 1 - tail]) tail += 1;
+  return { start, removed: previous.length - start - tail, inserted: next.length - start - tail };
+}
+function locateLive({ draft, start, text }) {
+  const document2 = String(draft ?? "");
+  const body = String(text ?? "");
+  if (body === "") return { found: true, start, end: start };
+  let best = -1;
+  for (let at = document2.indexOf(body); at !== -1; at = document2.indexOf(body, at + 1)) {
+    if (at === start) return { found: true, start: at, end: at + body.length };
+    if (best === -1 || Math.abs(at - start) < Math.abs(best - start)) best = at;
   }
-  const end = originStart + liveText.length;
-  const atEnd = caret.start === end && caret.end === end;
-  const atStart = caret.start === originStart && caret.end === originStart;
-  if (!atEnd && !atStart) return null;
-  return { start: originStart, end, draftRev: caret.draftRev };
+  return best === -1 ? { found: false } : { found: true, start: best, end: best + body.length };
+}
+function regionAfterEdit({ previousDraft, draft, start, end }) {
+  if (previousDraft === draft) return { start, end };
+  const edit = draftEdit(previousDraft, draft);
+  const delta = edit.inserted - edit.removed;
+  if (edit.start + edit.removed <= start) return { start: start + delta, end: end + delta };
+  if (edit.start >= end) return { start, end };
+  return { start, end: Math.max(start, end + delta) };
+}
+function appendTranscript(previous, next) {
+  const body = String(previous ?? "");
+  const transcript = String(next ?? "");
+  if (body === "") return transcript;
+  return transcript.startsWith(body) ? transcript.slice(body.length) : "";
 }
 
 // client/styles.js
@@ -1023,7 +1046,10 @@ function CloseIcon() {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("svg", { width: "12", height: "12", viewBox: "0 0 12 12", "aria-hidden": "true", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M2.5 2.5l7 7m0-7l-7 7", stroke: "currentColor", strokeWidth: "1.6", strokeLinecap: "round" }) });
 }
 var BAR_WEIGHTS = [0.45, 0.75, 1, 0.7, 0.4];
-function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCapture, transcribe, t }) {
+function VoiceInput({ sessionId, inputActions, useInput, locked, onActiveChange, createCapture, transcribe, t }) {
+  const draft = useInput((state) => state.draft);
+  const draftRef = (0, import_react.useRef)("");
+  draftRef.current = draft;
   const [phase, setPhase] = (0, import_react.useState)("idle");
   const [message, setMessage] = (0, import_react.useState)("");
   const [pending, setPending] = (0, import_react.useState)("");
@@ -1056,37 +1082,60 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
     }
     if (current?.live) current.live.active = false;
   };
-  const applyLive = (current, text) => {
-    const live = current.live;
-    if (!live) return;
-    const span = liveSpan({
-      originStart: live.originStart,
-      liveText: live.text,
-      caret: inputActions.captureInsertion(),
-      firstSpan: live.firstSpan
-    });
-    if (!span || !inputActions.insertText(text, span)) {
-      live.active = false;
-      return;
+  const syncLive = (live, current) => {
+    const located = locateLive({ draft: current, start: live.start, text: live.text });
+    if (located.found) {
+      live.start = located.start;
+      live.end = located.end;
+    } else {
+      live.edited = true;
+      const region = regionAfterEdit({ previousDraft: live.lastDraft, draft: current, start: live.start, end: live.end });
+      live.start = region.start;
+      live.end = region.end;
     }
-    live.text = text;
-    live.firstSpan = void 0;
+    live.lastDraft = current;
   };
-  const replaceLive = (current, text) => {
-    const live = current?.live;
-    if (!live || live.text === "") return false;
+  const writeLive = (live, current, text, span, transcript) => {
     const caret = inputActions.captureInsertion();
-    if (!caret) return false;
-    const span = { start: live.originStart, end: live.originStart + live.text.length, draftRev: caret.draftRev };
-    if (!inputActions.insertText(text, span)) return false;
-    live.text = text;
+    if (!caret || !inputActions.insertText(text, { ...span, draftRev: caret.draftRev })) return false;
+    live.end = span.start + text.length;
+    live.text = transcript;
+    live.firstSpan = void 0;
+    live.lastDraft = current.slice(0, span.start) + text + current.slice(span.end);
     return true;
+  };
+  const applyLive = (current, transcript) => {
+    const live = current?.live;
+    if (!live || transcript === "" || transcript === live.text) return false;
+    const currentDraft = draftRef.current ?? "";
+    syncLive(live, currentDraft);
+    if (live.text === "") {
+      const first = live.firstSpan ?? { start: live.start, end: live.end };
+      if (writeLive(live, currentDraft, transcript, first, transcript)) return true;
+      const caret = inputActions.captureInsertion();
+      if (!caret || !inputActions.insertText(transcript, caret)) return false;
+      live.start = caret.start;
+      live.end = caret.start + transcript.length;
+      live.text = transcript;
+      live.firstSpan = void 0;
+      live.lastDraft = void 0;
+      return true;
+    }
+    if (live.edited) {
+      const tail = appendTranscript(live.text, transcript);
+      if (tail === "") return false;
+      return writeLive(live, currentDraft, tail, { start: live.end, end: live.end }, transcript);
+    }
+    return writeLive(live, currentDraft, transcript, { start: live.start, end: live.end }, transcript);
   };
   const clearLive = (current) => {
     const live = current?.live;
     if (!live || live.text === "") return;
+    syncLive(live, draftRef.current ?? "");
     const caret = inputActions.captureInsertion();
-    if (caret) inputActions.insertText("", { start: live.originStart, end: live.originStart + live.text.length, draftRev: caret.draftRev });
+    if (caret && !live.edited) {
+      inputActions.insertText("", { start: live.start, end: live.end, draftRev: caret.draftRev });
+    }
     live.text = "";
   };
   const scheduleLive = (current) => {
@@ -1171,16 +1220,8 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
           fail(result.ok ? t("empty") : t("failed", { message: result.error?.message ?? "unknown error" }));
           return;
         }
-      } else if (shown !== "") {
-        if (!replaceLive(current, text)) {
-          setPending(text);
-          fail(t("conflict"));
-          return;
-        }
-      } else if (!inputActions.insertText(text, current.span)) {
-        setPending(text);
-        fail(t("conflict"));
-        return;
+      } else {
+        applyLive(current, text);
       }
       if (current.live) current.live.text = "";
       active.current = void 0;
@@ -1212,9 +1253,20 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
       capture,
       abort: new AbortController(),
       span: insertion,
-      // The take owns the text it inserts: `text` is what it has written, and
-      // `firstSpan` is the selection it replaced when it started.
-      live: { active: true, inFlight: false, firstSpan: insertion, originStart: insertion.start, text: "", timer: void 0 },
+      // The take owns the text it inserts: `text` is what it has written,
+      // `firstSpan` is the selection it replaced when it started, `edited`
+      // turns on when the user rewrites the transcript in place.
+      live: {
+        active: true,
+        inFlight: false,
+        edited: false,
+        firstSpan: insertion,
+        start: insertion.start,
+        end: insertion.end,
+        text: "",
+        lastDraft: draftRef.current ?? "",
+        timer: void 0
+      },
       startedAt: performance.now(),
       phase: "starting"
     };

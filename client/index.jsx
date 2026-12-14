@@ -2,7 +2,7 @@ import speechRemote from '@deepseek-ai/dsh-experimental-api-speech-to-text/remot
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { audioBase64, Capture, RecordingError } from './audio.js'
 import { MAX_SECONDS, recordingNotice } from './limits.js'
-import { LIVE_FIRST_MS, liveIntervalMs, liveSpan } from './live.js'
+import { LIVE_FIRST_MS, appendTranscript, liveIntervalMs, locateLive, regionAfterEdit } from './live.js'
 import { STYLES } from './styles.js'
 import { micAction } from './toggle.js'
 
@@ -113,7 +113,10 @@ function CloseIcon() {
 
 const BAR_WEIGHTS = [0.45, 0.75, 1, 0.7, 0.4]
 
-function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCapture, transcribe, t }) {
+function VoiceInput({ sessionId, inputActions, useInput, locked, onActiveChange, createCapture, transcribe, t }) {
+  const draft = useInput((state) => state.draft)
+  const draftRef = useRef('')
+  draftRef.current = draft
   const [phase, setPhase] = useState('idle')
   const [message, setMessage] = useState('')
   const [pending, setPending] = useState('')
@@ -138,41 +141,74 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
     if (current?.live) current.live.active = false
   }
 
-  const applyLive = (current, text) => {
-    const live = current.live
-    if (!live) return
-    const span = liveSpan({
-      originStart: live.originStart,
-      liveText: live.text,
-      caret: inputActions.captureInsertion(),
-      firstSpan: live.firstSpan,
-    })
-    if (!span || !inputActions.insertText(text, span)) {
-      // The draft moved out from under us (typing, another insertion): stop
-      // rewriting and let the finished take insert once at the caret.
-      live.active = false
-      return
+  // The take's text lives in a draft the user is allowed to edit while it is
+  // still transcribing. Each pass re-locates the text by content, so typing
+  // anywhere else moves the region instead of breaking the rewrite.
+  const syncLive = (live, current) => {
+    const located = locateLive({ draft: current, start: live.start, text: live.text })
+    if (located.found) {
+      live.start = located.start
+      live.end = located.end
+    } else {
+      // The transcript was rewritten in place: keep the user's edit and keep
+      // appending only the words a later pass adds after it.
+      live.edited = true
+      const region = regionAfterEdit({ previousDraft: live.lastDraft, draft: current, start: live.start, end: live.end })
+      live.start = region.start
+      live.end = region.end
     }
-    live.text = text
-    live.firstSpan = undefined
+    live.lastDraft = current
   }
 
-  const replaceLive = (current, text) => {
-    const live = current?.live
-    if (!live || live.text === '') return false
+  const writeLive = (live, current, text, span, transcript) => {
     const caret = inputActions.captureInsertion()
-    if (!caret) return false
-    const span = { start: live.originStart, end: live.originStart + live.text.length, draftRev: caret.draftRev }
-    if (!inputActions.insertText(text, span)) return false
-    live.text = text
+    if (!caret || !inputActions.insertText(text, { ...span, draftRev: caret.draftRev })) return false
+    live.end = span.start + text.length
+    live.text = transcript
+    live.firstSpan = undefined
+    live.lastDraft = current.slice(0, span.start) + text + current.slice(span.end)
     return true
+  }
+
+  // Apply one transcription pass. An untouched region is rewritten (so a
+  // better pass corrects the words); an edited one only gains the tail the
+  // draft does not carry yet. A pass that cannot be applied safely leaves the
+  // draft exactly as the user typed it.
+  const applyLive = (current, transcript) => {
+    const live = current?.live
+    if (!live || transcript === '' || transcript === live.text) return false
+    const currentDraft = draftRef.current ?? ''
+    syncLive(live, currentDraft)
+    if (live.text === '') {
+      const first = live.firstSpan ?? { start: live.start, end: live.end }
+      if (writeLive(live, currentDraft, transcript, first, transcript)) return true
+      // The insertion point moved before the first pass landed: dictate at the
+      // caret the user actually has instead of losing the take.
+      const caret = inputActions.captureInsertion()
+      if (!caret || !inputActions.insertText(transcript, caret)) return false
+      live.start = caret.start
+      live.end = caret.start + transcript.length
+      live.text = transcript
+      live.firstSpan = undefined
+      live.lastDraft = undefined
+      return true
+    }
+    if (live.edited) {
+      const tail = appendTranscript(live.text, transcript)
+      if (tail === '') return false
+      return writeLive(live, currentDraft, tail, { start: live.end, end: live.end }, transcript)
+    }
+    return writeLive(live, currentDraft, transcript, { start: live.start, end: live.end }, transcript)
   }
 
   const clearLive = (current) => {
     const live = current?.live
     if (!live || live.text === '') return
+    syncLive(live, draftRef.current ?? '')
     const caret = inputActions.captureInsertion()
-    if (caret) inputActions.insertText('', { start: live.originStart, end: live.originStart + live.text.length, draftRev: caret.draftRev })
+    if (caret && !live.edited) {
+      inputActions.insertText('', { start: live.start, end: live.end, draftRev: caret.draftRev })
+    }
     live.text = ''
   }
 
@@ -258,16 +294,8 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
           fail(result.ok ? t('empty') : t('failed', { message: result.error?.message ?? 'unknown error' }))
           return
         }
-      } else if (shown !== '') {
-        if (!replaceLive(current, text)) {
-          setPending(text)
-          fail(t('conflict'))
-          return
-        }
-      } else if (!inputActions.insertText(text, current.span)) {
-        setPending(text)
-        fail(t('conflict'))
-        return
+      } else {
+        applyLive(current, text)
       }
       if (current.live) current.live.text = ''
       active.current = undefined
@@ -296,9 +324,13 @@ function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createCap
       capture,
       abort: new AbortController(),
       span: insertion,
-      // The take owns the text it inserts: `text` is what it has written, and
-      // `firstSpan` is the selection it replaced when it started.
-      live: { active: true, inFlight: false, firstSpan: insertion, originStart: insertion.start, text: '', timer: undefined },
+      // The take owns the text it inserts: `text` is what it has written,
+      // `firstSpan` is the selection it replaced when it started, `edited`
+      // turns on when the user rewrites the transcript in place.
+      live: {
+        active: true, inFlight: false, edited: false, firstSpan: insertion,
+        start: insertion.start, end: insertion.end, text: '', lastDraft: draftRef.current ?? '', timer: undefined,
+      },
       startedAt: performance.now(),
       phase: 'starting',
     }
