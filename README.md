@@ -37,7 +37,7 @@ until you submit the draft.
   browsers then hide `navigator.mediaDevices` completely — the mic button says
   the page is on plain HTTP and to open the HTTPS URL. Three ways to get a
   secure page, no code changes needed for any of them:
-  - `dsh-remote`'s TLS listener: `https://<host>:8443` (self-signed certificate
+  - `dsh-tailnet`'s TLS listener: `https://<host>:8443` (self-signed certificate
     until `tailscale cert` is available).
   - Tailscale Serve: `sudo tailscale serve --bg --https=4890 http://127.0.0.1:4890`,
     then open `https://<host>.ts.net:4890`.
