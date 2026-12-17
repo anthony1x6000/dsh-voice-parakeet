@@ -153,7 +153,7 @@ minute of CPU inference.
 - One request runs at a time; a press is ignored while a take is being finalized.
 - The Host engine is CPU-only. On this VM a 6-second clip transcribes in well
   under a second after the model is warm.
-- The browser half is a prebuilt bundle pinned to DSH `0.2.2-rc.5`'s generated
+- The browser half is a prebuilt bundle pinned to DSH `0.3.0-rc.2`'s generated
   speech Remote. After upgrading DSH, run `pnpm install && pnpm run build:client`
   and restart the Host so descriptors match again.
 

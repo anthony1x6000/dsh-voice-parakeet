@@ -38,12 +38,13 @@
     "setup:engine": "node scripts/setup-engine.mjs"
   },
   "devDependencies": {
-    "@deepseek-ai/dsh-experimental-api-speech-to-text": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-typert-protocol": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-experimental-api-speech-to-text": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-typert-protocol": "0.3.0-rc.2",
     "esbuild": "^0.28.2"
   },
   "engines": {
-    "node": ">=22.19"
+    "node": "^24.22.3 || >=26.13.1",
+    "dsh": "^0.3.0-rc.2"
   },
   "license": "MIT",
   "packageManager": "pnpm@12.21.0"
