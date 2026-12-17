@@ -6,6 +6,9 @@
         language: auto
     - id: api-speech-to-text
       name: "@deepseek-ai/dsh-experimental-api-speech-to-text"
+      config:
+        maxDurationSeconds: 600
+        maxAudioBytes: 20971520
     - id: voice-parakeet
       name: dsh-voice-parakeet
       config:

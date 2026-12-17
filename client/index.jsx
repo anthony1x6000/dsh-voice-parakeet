@@ -122,7 +122,7 @@ function VoiceInput({ sessionId, inputActions, useInput, locked, onActiveChange,
   const [pending, setPending] = useState('')
   const [level, setLevel] = useState(0)
   const [elapsed, setElapsed] = useState(0)
-  const active = useRef()
+  const active = useRef(undefined)
   const generation = useRef(0)
   const phaseRef = useRef('idle')
   const handlers = useRef({})
