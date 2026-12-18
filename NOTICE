@@ -4,6 +4,19 @@ Third-party notices
   Installed into the engine venv at setup time; not vendored here.
 - NVIDIA Parakeet TDT 0.6B v3 model weights and the istupakov ONNX conversion,
   CC BY 4.0. Downloaded at setup time; not vendored here.
+- parakeet.cpp (https://github.com/mudler/parakeet.cpp), MIT License,
+  Copyright (c) 2026 the parakeet.cpp authors. The runtime archive (including
+  the NVIDIA CUDA runtime and cuBLAS libraries it bundles) is downloaded at
+  setup time; not vendored here. NVIDIA components remain under their own
+  license terms.
+- Parakeet TDT 0.6B v3 GGUF weights from mudler/parakeet-cpp-gguf
+  (https://huggingface.co/mudler/parakeet-cpp-gguf), converted from NVIDIA
+  Parakeet TDT 0.6B v3; CC BY 4.0
+  (https://creativecommons.org/licenses/by/4.0/). Downloaded at setup time;
+  not vendored here.
+- Silero VAD model (silero-vad-f16.gguf from mudler/parakeet-cpp-gguf), MIT
+  License, Copyright (c) 2020-present Silero Team. Downloaded at setup time;
+  not vendored here.
 - The WAV encoder and browser capture flow in client/audio.js are adapted from
   the DSH experimental voice-input client
   (@deepseek-ai/dsh-experimental-client-ui-voice-input), MIT License,

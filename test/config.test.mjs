@@ -1,33 +1,70 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { join } from 'node:path'
 import { resolveConfig } from '../lib/config.mjs'
 
-const base = { home: '/home/u/.dsh', osHome: '/home/u', packageRoot: '/opt/dsh-voice-parakeet' }
+const base = {
+  home: '/home/u/.dsh',
+  osHome: '/home/u',
+  packageRoot: '/opt/dsh-voice-parakeet',
+  platform: 'linux',
+  arch: 'x64',
+}
 
-test('fills every default under the DSH home', () => {
+test('on Linux x64 the default engine is parakeet.cpp with no venv', () => {
   const config = resolveConfig({}, base)
+  assert.equal(config.backend, 'parakeet')
   assert.equal(config.dataRoot, '/home/u/.dsh/voice-parakeet')
-  assert.equal(config.pythonPath, '/home/u/.dsh/voice-parakeet/venv/bin/python')
-  assert.equal(config.workerPath, '/opt/dsh-voice-parakeet/python/worker.py')
+  assert.equal(config.pythonPath, 'python3')
+  assert.equal(config.workerPath, '/opt/dsh-voice-parakeet/python/parakeet_worker.py')
+  assert.equal(config.parakeetLibDir, '/home/u/.dsh/voice-parakeet/parakeet/lib')
+  assert.equal(config.parakeetModel, '/home/u/.dsh/voice-parakeet/parakeet/tdt-0.6b-v3-q8_0.gguf')
+  assert.equal(config.parakeetVadModel, '/home/u/.dsh/voice-parakeet/parakeet/silero-vad-f16.gguf')
   assert.equal(config.model, 'nemo-parakeet-tdt-0.6b-v3')
   assert.equal(config.quantization, 'int8')
   assert.equal(config.threads, 2)
+  assert.equal(config.managedEngine, true)
+  assert.equal(config.autoInstall, true)
 })
 
-test('honors explicit values and expands a leading tilde', () => {
+test('other platforms default to the ONNX engine in a managed venv', () => {
+  for (const platform of [{ platform: 'darwin', arch: 'arm64' }, { platform: 'linux', arch: 'arm64' }, { platform: 'win32', arch: 'x64' }]) {
+    const config = resolveConfig({}, { ...base, ...platform })
+    assert.equal(config.backend, 'onnx')
+    assert.equal(config.pythonPath, '/home/u/.dsh/voice-parakeet/venv/bin/python')
+    assert.equal(config.workerPath, '/opt/dsh-voice-parakeet/python/worker.py')
+  }
+})
+
+test('an explicit backend wins and unknown values fall back to auto', () => {
+  assert.equal(resolveConfig({ backend: 'onnx' }, base).backend, 'onnx')
+  assert.equal(resolveConfig({ backend: 'onnx' }, { ...base, platform: 'darwin' }).backend, 'onnx')
+  assert.equal(resolveConfig({ backend: 'parakeet' }, { ...base, platform: 'darwin', arch: 'arm64' }).backend, 'parakeet')
+  assert.equal(resolveConfig({ backend: 'auto' }, base).backend, 'parakeet')
+  assert.equal(resolveConfig({ backend: 'bogus' }, base).backend, 'parakeet')
+  assert.equal(resolveConfig({ backend: 'bogus' }, { ...base, platform: 'darwin' }).backend, 'onnx')
+})
+
+test('explicit values, tilde and a custom interpreter are honored', () => {
   const config = resolveConfig({
     dataRoot: '~/asr',
+    backend: 'onnx',
     pythonPath: '/usr/bin/python3',
     model: 'local-model',
     quantization: 'none',
     threads: 1,
   }, base)
   assert.equal(config.dataRoot, '/home/u/asr')
+  assert.equal(config.backend, 'onnx')
   assert.equal(config.pythonPath, '/usr/bin/python3')
+  assert.equal(config.workerPath, '/opt/dsh-voice-parakeet/python/worker.py')
   assert.equal(config.model, 'local-model')
   assert.equal(config.quantization, '')
   assert.equal(config.threads, 1)
+  assert.equal(config.managedEngine, false)
+
+  const parakeet = resolveConfig({ backend: 'parakeet', pythonPath: '/usr/bin/python3' }, base)
+  assert.equal(parakeet.pythonPath, '/usr/bin/python3')
+  assert.equal(parakeet.managedEngine, false)
 })
 
 test('clamps threads and rejects nonsensical timeouts', () => {
@@ -53,14 +90,9 @@ test('filler removal is on by default and configurable', () => {
   assert.deepEqual(resolveConfig({ fillers: null }, base).fillers, [], 'null keeps every word')
 })
 
-test('the default interpreter is managed and installs itself unless disabled', () => {
+test('the default engine installs itself unless disabled', () => {
   const config = resolveConfig({}, base)
   assert.equal(config.managedEngine, true)
   assert.equal(config.autoInstall, true)
   assert.equal(resolveConfig({ autoInstall: false }, base).autoInstall, false)
-})
-
-test('a custom interpreter is never replaced by the installer', () => {
-  const config = resolveConfig({ pythonPath: '/usr/bin/python3' }, base)
-  assert.equal(config.managedEngine, false)
 })

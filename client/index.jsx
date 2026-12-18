@@ -138,7 +138,11 @@ function VoiceInput({ sessionId, inputActions, useInput, locked, onActiveChange,
     if (current?.timer) { clearTimeout(current.timer); current.timer = undefined }
     if (current?.meter) { clearInterval(current.meter); current.meter = undefined }
     if (current?.live?.timer) { clearTimeout(current.live.timer); current.live.timer = undefined }
-    if (current?.live) current.live.active = false
+    const live = current?.live
+    if (live) {
+      live.active = false
+      live.abort?.abort()
+    }
   }
 
   // The take's text lives in a draft the user is allowed to edit while it is
@@ -214,34 +218,41 @@ function VoiceInput({ sessionId, inputActions, useInput, locked, onActiveChange,
 
   const scheduleLive = (current) => {
     const live = current.live
-    if (!live?.active || current.phase !== 'recording') return
+    if (!live?.active || live.promise || current.phase !== 'recording') return
     live.timer = setTimeout(() => { void livePass(current) }, liveIntervalMs((performance.now() - current.startedAt) / 1000))
   }
 
   // Re-transcribe the take so far and rewrite the text this take owns, so the
   // box fills in while you speak and a better pass corrects an earlier one.
+  // Each pass has its own abort controller and a promise that stopping awaits;
+  // a superseded pass is aborted instead of queued ahead of the final one.
   const livePass = async (current) => {
     const live = current.live
     const run = generation.current
-    if (!live?.active || live.inFlight || current.phase !== 'recording' || active.current !== current) return
+    if (!live?.active || live.promise || current.phase !== 'recording' || active.current !== current) return
     if (performance.now() - current.startedAt < LIVE_FIRST_MS || current.capture.capturedSamples < current.capture.sampleRate * 0.3) {
       scheduleLive(current)
       return
     }
-    live.inFlight = true
-    try {
-      const audio = await current.capture.snapshot(MAX_SECONDS)
-      if (generation.current !== run || current.phase !== 'recording') return
-      const result = await transcribe({ audioBase64: audioBase64(audio) }, current.abort.signal)
-      if (generation.current !== run || current.phase !== 'recording') return
-      const text = result.ok ? String(result.value?.text ?? '').trim() : ''
-      if (text !== '' && text !== live.text) applyLive(current, text)
-    } catch {
-      // A live pass is advisory: a failed pass leaves the take recording.
-    } finally {
-      live.inFlight = false
-      if (generation.current === run) scheduleLive(current)
-    }
+    const controller = new AbortController()
+    live.abort = controller
+    live.promise = (async () => {
+      try {
+        const audio = await current.capture.snapshot(MAX_SECONDS)
+        if (generation.current !== run || current.phase !== 'recording' || controller.signal.aborted) return
+        const result = await transcribe({ audioBase64: audioBase64(audio) }, controller.signal)
+        if (generation.current !== run || current.phase !== 'recording' || controller.signal.aborted) return
+        const text = result.ok ? String(result.value?.text ?? '').trim() : ''
+        if (text !== '' && text !== live.text) applyLive(current, text)
+      } catch {
+        // A live pass is advisory: a failed pass leaves the take recording.
+      } finally {
+        live.promise = undefined
+        if (live.abort === controller) live.abort = undefined
+        if (generation.current === run) scheduleLive(current)
+      }
+    })()
+    await live.promise
   }
 
   const cancel = () => {
@@ -264,23 +275,22 @@ function VoiceInput({ sessionId, inputActions, useInput, locked, onActiveChange,
     setPhase('error'); setMessage(text); setLevel(0); setElapsed(0)
   }
 
-  // A live pass may still be in flight; the speech service handles one request
-  // at a time, so the closing pass waits for it instead of racing it.
-  const settleLive = async (current) => {
-    for (let attempt = 0; attempt < 40 && current.live?.inFlight; attempt++) {
-      await new Promise((resolve) => { setTimeout(resolve, 50) })
-    }
-  }
-
   const finish = async () => {
     const current = active.current
     if (!current || current.phase !== 'recording') return
     current.phase = 'transcribing'
-    stopMeter(current)
-    setPhase('transcribing'); setLevel(0)
     const run = generation.current
+    const live = current.live
+    live.active = false
+    stopMeter(current)
+    if (live.timer) { clearTimeout(live.timer); live.timer = undefined }
+    setPhase('transcribing'); setLevel(0)
     try {
-      await settleLive(current)
+      // The speech service handles one request at a time: stop the in-flight
+      // live pass (and skip any queued one), wait for it to be done, and only
+      // then ask for the whole take.
+      live.abort?.abort()
+      await live.promise
       const audio = await current.capture.stop(MAX_SECONDS)
       if (run !== generation.current) return
       const result = await transcribe({ audioBase64: audioBase64(audio) }, current.abort.signal)
@@ -328,7 +338,7 @@ function VoiceInput({ sessionId, inputActions, useInput, locked, onActiveChange,
       // `firstSpan` is the selection it replaced when it started, `edited`
       // turns on when the user rewrites the transcript in place.
       live: {
-        active: true, inFlight: false, edited: false, firstSpan: insertion,
+        active: true, abort: undefined, promise: undefined, edited: false, firstSpan: insertion,
         start: insertion.start, end: insertion.end, text: '', lastDraft: draftRef.current ?? '', timer: undefined,
       },
       startedAt: performance.now(),
