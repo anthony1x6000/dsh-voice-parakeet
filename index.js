@@ -3,7 +3,7 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { resolveConfig } from './lib/config.mjs'
-import { ensureEngine } from './lib/install.mjs'
+import { ensureEngine, parakeetInstalled } from './lib/install.mjs'
 import { createProvider } from './lib/provider.mjs'
 
 export const name = 'dsh-voice-parakeet'
@@ -21,7 +21,7 @@ export function apply(ctx, config = {}) {
     home: process.env.DSH_HOME || join(process.env.HOME || homedir(), '.dsh'),
     packageRoot: HERE,
   })
-  const installable = resolved.managedEngine && resolved.autoInstall
+  const installable = resolved.autoInstall && (resolved.backend === 'parakeet' || resolved.managedEngine)
   const ensure = installable ? () => ensureEngine({ config: resolved, logger: ctx.logger }) : undefined
   const provider = createProvider({ config: resolved, logger: ctx.logger, ensure })
   ctx.effect(() => {
@@ -31,14 +31,16 @@ export function apply(ctx, config = {}) {
       await provider.dispose()
     }
   })
+  const ready = resolved.backend === 'parakeet' ? parakeetInstalled(resolved) : existsSync(resolved.pythonPath)
+  const label = resolved.backend === 'parakeet' ? resolved.parakeetModel : resolved.model
   if (ensure) {
     ensure().then(
-      () => ctx.logger?.info?.(`[voice-parakeet] recognition engine ready (model ${resolved.model}, worker ${resolved.pythonPath})`),
+      () => ctx.logger?.info?.(`[voice-parakeet] recognition engine ready (model ${label}, worker ${resolved.pythonPath})`),
       (error) => ctx.logger?.warn?.(`[voice-parakeet] recognition engine is not ready: ${error.message}; the next take retries`),
     )
-  } else if (!existsSync(resolved.pythonPath)) {
+  } else if (!ready) {
     ctx.logger?.warn?.(`[voice-parakeet] recognition engine is not installed; run: node ${join(HERE, 'scripts', 'setup-engine.mjs')}`)
   } else {
-    ctx.logger?.info?.(`[voice-parakeet] Parakeet provider registered (model ${resolved.model}, worker ${resolved.pythonPath})`)
+    ctx.logger?.info?.(`[voice-parakeet] Parakeet provider registered (model ${label}, worker ${resolved.pythonPath})`)
   }
 }

@@ -13,6 +13,7 @@
       name: dsh-voice-parakeet
       config:
         dataRoot: ""
+        backend: auto
         model: nemo-parakeet-tdt-0.6b-v3
         quantization: int8
         threads: 2

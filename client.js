@@ -1100,7 +1100,11 @@ function VoiceInput({ sessionId, inputActions, useInput, locked, onActiveChange,
       clearTimeout(current.live.timer);
       current.live.timer = void 0;
     }
-    if (current?.live) current.live.active = false;
+    const live = current?.live;
+    if (live) {
+      live.active = false;
+      live.abort?.abort();
+    }
   };
   const syncLive = (live, current) => {
     const located = locateLive({ draft: current, start: live.start, text: live.text });
@@ -1160,7 +1164,7 @@ function VoiceInput({ sessionId, inputActions, useInput, locked, onActiveChange,
   };
   const scheduleLive = (current) => {
     const live = current.live;
-    if (!live?.active || current.phase !== "recording") return;
+    if (!live?.active || live.promise || current.phase !== "recording") return;
     live.timer = setTimeout(() => {
       void livePass(current);
     }, liveIntervalMs((performance.now() - current.startedAt) / 1e3));
@@ -1168,24 +1172,29 @@ function VoiceInput({ sessionId, inputActions, useInput, locked, onActiveChange,
   const livePass = async (current) => {
     const live = current.live;
     const run = generation.current;
-    if (!live?.active || live.inFlight || current.phase !== "recording" || active.current !== current) return;
+    if (!live?.active || live.promise || current.phase !== "recording" || active.current !== current) return;
     if (performance.now() - current.startedAt < LIVE_FIRST_MS || current.capture.capturedSamples < current.capture.sampleRate * 0.3) {
       scheduleLive(current);
       return;
     }
-    live.inFlight = true;
-    try {
-      const audio = await current.capture.snapshot(MAX_SECONDS);
-      if (generation.current !== run || current.phase !== "recording") return;
-      const result = await transcribe({ audioBase64: audioBase64(audio) }, current.abort.signal);
-      if (generation.current !== run || current.phase !== "recording") return;
-      const text = result.ok ? String(result.value?.text ?? "").trim() : "";
-      if (text !== "" && text !== live.text) applyLive(current, text);
-    } catch {
-    } finally {
-      live.inFlight = false;
-      if (generation.current === run) scheduleLive(current);
-    }
+    const controller = new AbortController();
+    live.abort = controller;
+    live.promise = (async () => {
+      try {
+        const audio = await current.capture.snapshot(MAX_SECONDS);
+        if (generation.current !== run || current.phase !== "recording" || controller.signal.aborted) return;
+        const result = await transcribe({ audioBase64: audioBase64(audio) }, controller.signal);
+        if (generation.current !== run || current.phase !== "recording" || controller.signal.aborted) return;
+        const text = result.ok ? String(result.value?.text ?? "").trim() : "";
+        if (text !== "" && text !== live.text) applyLive(current, text);
+      } catch {
+      } finally {
+        live.promise = void 0;
+        if (live.abort === controller) live.abort = void 0;
+        if (generation.current === run) scheduleLive(current);
+      }
+    })();
+    await live.promise;
   };
   const cancel = () => {
     generation.current += 1;
@@ -1212,23 +1221,23 @@ function VoiceInput({ sessionId, inputActions, useInput, locked, onActiveChange,
     setLevel(0);
     setElapsed(0);
   };
-  const settleLive = async (current) => {
-    for (let attempt = 0; attempt < 40 && current.live?.inFlight; attempt++) {
-      await new Promise((resolve) => {
-        setTimeout(resolve, 50);
-      });
-    }
-  };
   const finish = async () => {
     const current = active.current;
     if (!current || current.phase !== "recording") return;
     current.phase = "transcribing";
+    const run = generation.current;
+    const live = current.live;
+    live.active = false;
     stopMeter(current);
+    if (live.timer) {
+      clearTimeout(live.timer);
+      live.timer = void 0;
+    }
     setPhase("transcribing");
     setLevel(0);
-    const run = generation.current;
     try {
-      await settleLive(current);
+      live.abort?.abort();
+      await live.promise;
       const audio = await current.capture.stop(MAX_SECONDS);
       if (run !== generation.current) return;
       const result = await transcribe({ audioBase64: audioBase64(audio) }, current.abort.signal);
@@ -1278,7 +1287,8 @@ function VoiceInput({ sessionId, inputActions, useInput, locked, onActiveChange,
       // turns on when the user rewrites the transcript in place.
       live: {
         active: true,
-        inFlight: false,
+        abort: void 0,
+        promise: void 0,
         edited: false,
         firstSpan: insertion,
         start: insertion.start,

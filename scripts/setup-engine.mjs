@@ -17,15 +17,22 @@ function flag(name) {
 }
 
 const home = process.env.DSH_HOME || join(homedir(), '.dsh')
-const config = resolveConfig({
+const input = {
   dataRoot: flag('data-root') || join(home, 'voice-parakeet'),
+  backend: flag('backend'),
   model: flag('model'),
   quantization: flag('quantization'),
   threads: flag('threads'),
-}, { home, packageRoot: ROOT })
+}
+let config = resolveConfig(input, { home, packageRoot: ROOT })
+// A custom interpreter is only meaningful for the parakeet worker; for the
+// ONNX engine the managed venv is what the plugin expects.
+if (config.backend === 'parakeet' && flag('python')) {
+  config = resolveConfig({ ...input, pythonPath: flag('python') }, { home, packageRoot: ROOT })
+}
 
 try {
-  console.log(`voice-parakeet data: ${config.dataRoot}`)
+  console.log(`voice-parakeet data: ${config.dataRoot} (backend ${config.backend})`)
   await installEngine({
     config,
     uv: findUv({ explicit: flag('uv') }),

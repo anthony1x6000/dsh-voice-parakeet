@@ -2,7 +2,10 @@
 
 Toggle-to-talk dictation in the DeepSeek Harness Web composer, transcribed by
 [NVIDIA Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3)
-through [onnx-asr](https://github.com/istupakov/onnx-asr) on the Host that runs DSH.
+through [parakeet.cpp](https://github.com/mudler/parakeet.cpp) on the Host that
+runs DSH. The runtime uses an NVIDIA GPU through CUDA when it finds one and
+falls back to the CPU otherwise; the older onnx-asr engine remains available as
+the `onnx` backend for other platforms.
 
 Click the microphone beside the composer to start recording and click it again
 (or the stop button that appears) to transcribe. The microphone is a switch, not
@@ -43,10 +46,23 @@ until you submit the draft.
     then open `https://<host>.ts.net:4890`.
   - An SSH local forward (`ssh -L 4890:127.0.0.1:4890 <host>`), then open
     `http://127.0.0.1:4890` — loopback is always a secure context.
-- `uv` and `python3` on the Host. The plugin sets up its own engine from them
-  (see Install); without `uv` the first take reports the install hint instead.
-- About 660 MB of disk for the INT8 model, roughly 2 GB of RAM while the worker
-  is loaded (it is released after ten idle minutes).
+- **Linux x64** on the Host for the default parakeet.cpp backend, with Python 3
+  (the standard library is enough for its worker; no venv or packages) and
+  `tar`, plus libgomp. The CUDA runtime archive needs glibc 2.38 or newer; the
+  small CPU archive needs glibc 2.34. On other platforms the plugin defaults to
+  the ONNX engine, which needs `uv` and `python3` instead.
+- An optional NVIDIA GPU. The installer picks the CUDA runtime when
+  `/dev/nvidia0` exists and the 1.5 MB CPU runtime otherwise; CUDA is also
+  chosen at inference time when available, and a machine without a working GPU
+  falls back to CPU automatically. The CUDA 12 runtime and cuBLAS libraries are
+  bundled in the runtime archive, so no system CUDA install is required. On a
+  Quadro P1000 (4 GB, compute 6.1) the model needs about 1 GB of VRAM and the
+  CUDA backend works, with CUDA graphs disabled by the driver/toolkit.
+- About 1.7 GB to download on first setup (758 MB CUDA runtime, 941 MB q8 model,
+  1.3 MB Silero VAD model), about 2 GB on disk afterwards; the ONNX fallback
+  downloads about 660 MB. Roughly 2 GB of RAM while the worker is loaded. The
+  worker is released after ten idle minutes; the next take pays the model load
+  again (around a second warm, a few seconds after a reboot).
 
 ### When the page must stay on plain HTTP
 
@@ -100,18 +116,30 @@ exist, before the mic button can work.
 Install this directory as a profile bundle, then enable it in Settings → Plugins
 if needed. Nothing else needs enabling.
 
-The plugin prepares its own Host engine when DSH loads it: it creates the venv,
-installs onnx-asr and downloads the INT8 weights in the background. A take made
-before that finishes waits for it instead of failing. The first run therefore
-takes a few minutes and about 660 MB of disk. The DSH log shows progress.
+The plugin prepares its own Host engine when DSH loads it: on Linux x64 it
+downloads and checksum-verifies the parakeet.cpp runtime (CUDA when an NVIDIA
+device is present, CPU otherwise), the q8 Parakeet GGUF and the Silero VAD GGUF,
+unpacks the runtime, and warms the worker so the model is ready before the first
+take. A take made before that finishes waits for it instead of failing. The
+first run therefore takes a few minutes and about 1.7 GB of downloads. The DSH
+log shows progress. Steps that are already done are skipped, and a failed
+download is discarded rather than left half-written.
 
 To do the same work now with output on the terminal, run:
 
 ```sh
 node scripts/setup-engine.mjs
+# or pick an engine explicitly:
+node scripts/setup-engine.mjs --backend parakeet
+node scripts/setup-engine.mjs --backend onnx
 ```
 
-Both paths are idempotent: finished steps are reused.
+Both paths are idempotent: finished steps are reused. With the `onnx` backend
+(and on non-Linux-x64 hosts) the installer instead creates a venv, installs
+`onnx-asr[cpu,hub]` and downloads the INT8 weights, as before; `--python`
+selects the interpreter for the parakeet worker and the base interpreter for the
+venv. The setup script takes `--data-root`, `--backend`, `--model`,
+`--quantization`, `--threads`, `--uv`, `--python` and `--skip-warm`.
 
 ## Configuration
 
@@ -119,12 +147,13 @@ Edit the `voice-parakeet` row in the profile's `cordis.patch.yml`:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `dataRoot` | `~/.dsh/voice-parakeet` | Venv, Hugging Face cache and worker data |
-| `pythonPath` | `<dataRoot>/venv/bin/python` | Interpreter with `onnx-asr` installed; a custom path is never installed into |
-| `autoInstall` | `true` | Prepare the default engine on load; `false` leaves installing to `scripts/setup-engine.mjs` |
-| `model` | `nemo-parakeet-tdt-0.6b-v3` | onnx-asr model name or local directory |
-| `quantization` | `int8` | `int8`, `fp32`, or empty for the checkpoint default |
-| `threads` | `2` | ONNX Runtime intra-op threads |
+| `dataRoot` | `~/.dsh/voice-parakeet` | Runtime, model and worker data (plus the venv/Hugging Face cache for the ONNX backend) |
+| `backend` | `auto` | `auto` selects `parakeet` on Linux x64 and `onnx` elsewhere; `parakeet` and `onnx` force a choice |
+| `pythonPath` | `python3` (parakeet) / `<dataRoot>/venv/bin/python` (onnx) | Interpreter for the worker; for ONNX a custom path is never installed into |
+| `autoInstall` | `true` | Prepare the selected engine on load; `false` leaves installing to `scripts/setup-engine.mjs` |
+| `model` | `nemo-parakeet-tdt-0.6b-v3` | ONNX backend only: onnx-asr model name or local directory |
+| `quantization` | `int8` | ONNX backend only: `int8`, `fp32`, or empty for the checkpoint default |
+| `threads` | `2` | Worker CPU threads (ONNX intra-op threads; parakeet.cpp thread pool) |
 | `startupTimeoutMs` | `600000` | First request may include a cold model load |
 | `idleTimeoutMs` | `600000` | Kill the worker after this idle time; `0` keeps it |
 | `maxDurationSeconds` | `600` | Recording ceiling in seconds; `0` removes it |
@@ -141,9 +170,17 @@ A take has no practical short cap: `maxDurationSeconds` defaults to ten
 minutes, the label warns once a take passes two minutes, and the last thirty
 seconds before the ceiling count down in the label before the take stops.
 `maxDurationSeconds: 0` removes the ceiling entirely, which only makes sense on
-a machine with the RAM and CPU time for the whole recording — the WAV is sent in
-one request at the end, so ten minutes is about 19 MB of base64 and roughly a
-minute of CPU inference.
+a machine with the time for the whole recording — the WAV is sent in one request
+at the end, so ten minutes is about 19 MB of base64. Single-pass GPU attention
+allocates memory quadratically: on the 4 GB test card the direct path succeeded
+up to 3 minutes (about 1.7 GB for the inference graph, plus about 1 GB of
+weights) and crashed with CUDA out of memory at 4 minutes. The parakeet worker
+therefore switches to Silero VAD segmentation for clips longer than two minutes
+(`--vad-after-seconds 120`, segments capped at 30 s). On the 4 GB test machine a
+two-minute clip takes about 5–6 s either way; a five-minute clip is handled in
+about 11–13 s through VAD instead of crashing, and a ten-minute clip completes
+in about 20–25 s. The ONNX fallback has no such limit but is several times
+slower.
 
 
 ## Limits
@@ -151,8 +188,23 @@ minute of CPU inference.
 - The multilingual checkpoint detects the language itself; the service hint is
   `auto`. Parakeet is most accurate on its 25 supported European languages.
 - One request runs at a time; a press is ignored while a take is being finalized.
-- The Host engine is CPU-only. On this VM a 6-second clip transcribes in well
-  under a second after the model is warm.
+- The parakeet.cpp worker runs on the NVIDIA GPU when it is usable and falls
+  back to the CPU automatically; the ONNX backend is CPU-only. On a Quadro
+  P1000, a warm 6-second clip is about 0.25 s and 30 seconds about 1.05 s, where
+  the ONNX CPU backend takes roughly 1–10 s for the same clips. Clips over two
+  minutes go through Silero VAD, which cuts at pauses rather than sentence
+  boundaries, so a cut point can change punctuation, capitalization, or the
+  split of a word at that point; the words stay intact in every long-audio test
+  so far. On the LibriSpeech dev-dummy fixtures, normalized WER was 3.4% for
+  24 short clips with parakeet.cpp q8 (vs 11.3% for ONNX int8, which also
+  returned two empty transcripts); over 32–240 s concatenations it was 3.5–5.2%
+  per clip (4.4% across 32–183 s direct, 4.7% the same clips through VAD, 5.2%
+  at 240 s through VAD). ONNX int8 matched that WER at 32 s and 62 s and
+  reported 5.1% at 122 s but took 2.8–17.4 s where parakeet took 1.2–10.5 s.
+  q8, f16 and CPU parakeet outputs were byte-identical on the short set.
+- The parakeet.cpp runtime and GGUF files require the pinned checksums in
+  `lib/install.mjs`; setup downloads them and does not vendor them. The GPU
+  path depends on the driver's CUDA 12 support and a card with enough VRAM.
 - The browser half is a prebuilt bundle pinned to DSH `0.3.0-rc.2`'s generated
   speech Remote. After upgrading DSH, run `pnpm install && pnpm run build:client`
   and restart the Host so descriptors match again.

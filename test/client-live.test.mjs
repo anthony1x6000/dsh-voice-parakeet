@@ -1,4 +1,5 @@
 import { test } from 'node:test'
+import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { LIVE_MIN_INTERVAL_MS, appendTranscript, liveIntervalMs, liveSpan, locateLive, regionAfterEdit } from '../client/live.js'
 
@@ -82,4 +83,16 @@ test('appendTranscript adds only words the draft does not already carry', () => 
   assert.equal(appendTranscript('hello there', 'hello there.'), '.', 'punctuation is appended too')
   assert.equal(appendTranscript('hello there', 'hello their'), '', 'a correction is never appended as a duplicate')
   assert.equal(appendTranscript('', 'hello'), 'hello', 'the first pass of an emptied region fills it')
+})
+
+test('the live lifecycle is drained by promise and abort, never by a timer poll', () => {
+  // The engine cancels a superseded live pass and finishes the take with its
+  // own signal. Polling for `inFlight` with a 50 ms timer wasted up to two
+  // seconds on every stop and could not abort the pass it was waiting for.
+  const source = readFileSync(new URL('../client/index.jsx', import.meta.url), 'utf8')
+  assert.ok(!source.includes('settleLive'), 'stopping does not poll for a live pass to finish')
+  assert.ok(!/setTimeout\([^)]*50\b/.test(source), 'no 50 ms polling loop remains')
+  assert.ok(source.includes('live.promise'), 'the live pass keeps the promise that stop awaits')
+  assert.ok(source.includes('live.abort'), 'the live pass has its own abort controller')
+  assert.ok(source.includes('await live.promise'), 'stop awaits the drained live pass')
 })
