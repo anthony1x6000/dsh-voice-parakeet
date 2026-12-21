@@ -5,6 +5,7 @@ import { MAX_SECONDS, recordingNotice } from './limits.js'
 import { LIVE_FIRST_MS, appendTranscript, liveIntervalMs, locateLive, regionAfterEdit } from './live.js'
 import { STYLES } from './styles.js'
 import { micAction } from './toggle.js'
+import { isSendButton, isSendEnter } from './send-gate.js'
 
 const NS = 'voice-parakeet'
 const DICTIONARY = {
@@ -126,6 +127,7 @@ function VoiceInput({ sessionId, inputActions, useInput, locked, onActiveChange,
   const generation = useRef(0)
   const phaseRef = useRef('idle')
   const handlers = useRef({})
+  const finishing = useRef(undefined)
   phaseRef.current = phase
   const expanded = phase !== 'idle'
 
@@ -275,9 +277,10 @@ function VoiceInput({ sessionId, inputActions, useInput, locked, onActiveChange,
     setPhase('error'); setMessage(text); setLevel(0); setElapsed(0)
   }
 
-  const finish = async () => {
+  // Resolves true only when the take produced text the draft now carries.
+  const finishTake = async () => {
     const current = active.current
-    if (!current || current.phase !== 'recording') return
+    if (!current || current.phase !== 'recording') return false
     current.phase = 'transcribing'
     const run = generation.current
     const live = current.live
@@ -292,9 +295,9 @@ function VoiceInput({ sessionId, inputActions, useInput, locked, onActiveChange,
       live.abort?.abort()
       await live.promise
       const audio = await current.capture.stop(MAX_SECONDS)
-      if (run !== generation.current) return
+      if (run !== generation.current) return false
       const result = await transcribe({ audioBase64: audioBase64(audio) }, current.abort.signal)
-      if (run !== generation.current) return
+      if (run !== generation.current) return false
       const text = result.ok ? String(result.value?.text ?? '').trim() : ''
       const shown = current.live?.text ?? ''
       if (text === '') {
@@ -302,7 +305,7 @@ function VoiceInput({ sessionId, inputActions, useInput, locked, onActiveChange,
         // back empty or failed: the box is showing what was heard.
         if (shown === '') {
           fail(result.ok ? t('empty') : t('failed', { message: result.error?.message ?? 'unknown error' }))
-          return
+          return false
         }
       } else {
         applyLive(current, text)
@@ -310,18 +313,28 @@ function VoiceInput({ sessionId, inputActions, useInput, locked, onActiveChange,
       if (current.live) current.live.text = ''
       active.current = undefined
       setPhase('idle'); setMessage(''); setPending('')
+      return true
     } catch (error) {
-      if (run !== generation.current) return
+      if (run !== generation.current) return false
       if (current.live?.text) {
         current.live.text = ''
         active.current = undefined
         setPhase('idle'); setMessage(''); setPending('')
-        return
+        return true
       }
       fail(errorText(error, t))
+      return false
     } finally {
       if (active.current === current) active.current = undefined
     }
+  }
+
+  // Only the first call that finds a recording starts a take; any later call
+  // gets the take already in flight, so a stop never races a second one.
+  const finish = () => {
+    if (active.current?.phase !== 'recording') return finishing.current ?? Promise.resolve(false)
+    finishing.current = finishTake()
+    return finishing.current
   }
 
   const start = async () => {
@@ -390,7 +403,49 @@ function VoiceInput({ sessionId, inputActions, useInput, locked, onActiveChange,
     toggleRecording()
   }
 
-  handlers.current = { toggle: toggleRecording, cancel }
+  handlers.current = { toggle: toggleRecording, cancel, finish }
+
+  // While a take is open, Send, Queue and Ctrl/Cmd+Enter wait for the take to
+  // finish, then replay the same gesture so the composer delivers it as usual.
+  // A take that produced no text sends nothing, so the draft is never sent blank.
+  useEffect(() => {
+    let holding = false
+    let replaying = false
+    const busy = () => phaseRef.current === 'recording' || phaseRef.current === 'transcribing'
+    const hold = async (replay) => {
+      holding = true
+      try {
+        if (!await handlers.current.finish()) return
+        replaying = true
+        try { replay() } finally { replaying = false }
+      } finally { holding = false }
+    }
+    const onClick = (event) => {
+      if (replaying || !busy()) return
+      const button = event.target?.closest?.('button')
+      if (!isSendButton(button)) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (holding) return
+      void hold(() => [...document.querySelectorAll('button')].find(isSendButton)?.click())
+    }
+    const onEnter = (event) => {
+      if (replaying || !isSendEnter(event) || !busy()) return
+      const editor = event.target?.closest?.('[contenteditable="true"]')
+      if (!editor) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (event.repeat || holding) return
+      const modifiers = { ctrlKey: event.ctrlKey, metaKey: event.metaKey }
+      void hold(() => editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...modifiers })))
+    }
+    document.addEventListener('click', onClick, true)
+    document.addEventListener('keydown', onEnter, true)
+    return () => {
+      document.removeEventListener('click', onClick, true)
+      document.removeEventListener('keydown', onEnter, true)
+    }
+  }, [sessionId])
 
   useEffect(() => {
     const onKeyDown = (event) => {

@@ -968,6 +968,39 @@ function micAction(phase) {
   return "ignore";
 }
 
+// client/send-gate.js
+var SEND_LABELS = /* @__PURE__ */ new Set([
+  "Send message",
+  "Queue message",
+  "Steer message",
+  "Enviar mensagem",
+  "Enviar mensaje",
+  "Envoyer le message",
+  "Nachricht senden",
+  "Mensagem de fila",
+  "mensaje de cola",
+  "Warteschlangennachricht",
+  "\u0421\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0435 \u0432 \u043E\u0447\u0435\u0440\u0435\u0434\u0438",
+  "\u30E1\u30C3\u30BB\u30FC\u30B8\u3092\u30AD\u30E5\u30FC\u306B\u8FFD\u52A0",
+  "\u6392\u961F\u53D1\u9001",
+  "Guider avec ce message",
+  "Mit Nachricht lenken",
+  "Orientar com mensagem",
+  "Redirigir mensaje",
+  "\u041D\u0430\u043F\u0440\u0430\u0432\u0438\u0442\u044C \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0435",
+  "\u5B9F\u884C\u4E2D\u306E\u6307\u793A\u306B\u30E1\u30C3\u30BB\u30FC\u30B8\u3092\u8FFD\u52A0",
+  "\u041E\u0442\u043F\u0440\u0430\u0432\u0438\u0442\u044C \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0435",
+  "\u30E1\u30C3\u30BB\u30FC\u30B8\u3092\u9001\u4FE1",
+  "\u53D1\u9001\u6D88\u606F",
+  "\u63D2\u8BDD\u53D1\u9001"
+]);
+function isSendButton(element) {
+  return element?.tagName === "BUTTON" && SEND_LABELS.has(element.getAttribute("aria-label"));
+}
+function isSendEnter(event) {
+  return event.key === "Enter" && !event.shiftKey && !event.altKey && !event.isComposing;
+}
+
 // client/index.jsx
 var import_jsx_runtime = require("react/jsx-runtime");
 var NS = "voice-parakeet";
@@ -1079,6 +1112,7 @@ function VoiceInput({ sessionId, inputActions, useInput, locked, onActiveChange,
   const generation = (0, import_react.useRef)(0);
   const phaseRef = (0, import_react.useRef)("idle");
   const handlers = (0, import_react.useRef)({});
+  const finishing = (0, import_react.useRef)(void 0);
   phaseRef.current = phase;
   const expanded = phase !== "idle";
   (0, import_react.useLayoutEffect)(() => {
@@ -1221,9 +1255,9 @@ function VoiceInput({ sessionId, inputActions, useInput, locked, onActiveChange,
     setLevel(0);
     setElapsed(0);
   };
-  const finish = async () => {
+  const finishTake = async () => {
     const current = active.current;
-    if (!current || current.phase !== "recording") return;
+    if (!current || current.phase !== "recording") return false;
     current.phase = "transcribing";
     const run = generation.current;
     const live = current.live;
@@ -1239,15 +1273,15 @@ function VoiceInput({ sessionId, inputActions, useInput, locked, onActiveChange,
       live.abort?.abort();
       await live.promise;
       const audio = await current.capture.stop(MAX_SECONDS);
-      if (run !== generation.current) return;
+      if (run !== generation.current) return false;
       const result = await transcribe({ audioBase64: audioBase64(audio) }, current.abort.signal);
-      if (run !== generation.current) return;
+      if (run !== generation.current) return false;
       const text = result.ok ? String(result.value?.text ?? "").trim() : "";
       const shown = current.live?.text ?? "";
       if (text === "") {
         if (shown === "") {
           fail(result.ok ? t("empty") : t("failed", { message: result.error?.message ?? "unknown error" }));
-          return;
+          return false;
         }
       } else {
         applyLive(current, text);
@@ -1257,20 +1291,27 @@ function VoiceInput({ sessionId, inputActions, useInput, locked, onActiveChange,
       setPhase("idle");
       setMessage("");
       setPending("");
+      return true;
     } catch (error) {
-      if (run !== generation.current) return;
+      if (run !== generation.current) return false;
       if (current.live?.text) {
         current.live.text = "";
         active.current = void 0;
         setPhase("idle");
         setMessage("");
         setPending("");
-        return;
+        return true;
       }
       fail(errorText(error, t));
+      return false;
     } finally {
       if (active.current === current) active.current = void 0;
     }
+  };
+  const finish = () => {
+    if (active.current?.phase !== "recording") return finishing.current ?? Promise.resolve(false);
+    finishing.current = finishTake();
+    return finishing.current;
   };
   const start = async () => {
     if (locked || micAction(phaseRef.current) !== "start") return;
@@ -1342,7 +1383,51 @@ function VoiceInput({ sessionId, inputActions, useInput, locked, onActiveChange,
     if (event.detail !== 0) return;
     toggleRecording();
   };
-  handlers.current = { toggle: toggleRecording, cancel };
+  handlers.current = { toggle: toggleRecording, cancel, finish };
+  (0, import_react.useEffect)(() => {
+    let holding = false;
+    let replaying = false;
+    const busy = () => phaseRef.current === "recording" || phaseRef.current === "transcribing";
+    const hold = async (replay) => {
+      holding = true;
+      try {
+        if (!await handlers.current.finish()) return;
+        replaying = true;
+        try {
+          replay();
+        } finally {
+          replaying = false;
+        }
+      } finally {
+        holding = false;
+      }
+    };
+    const onClick = (event) => {
+      if (replaying || !busy()) return;
+      const button = event.target?.closest?.("button");
+      if (!isSendButton(button)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (holding) return;
+      void hold(() => [...document.querySelectorAll("button")].find(isSendButton)?.click());
+    };
+    const onEnter = (event) => {
+      if (replaying || !isSendEnter(event) || !busy()) return;
+      const editor = event.target?.closest?.('[contenteditable="true"]');
+      if (!editor) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.repeat || holding) return;
+      const modifiers = { ctrlKey: event.ctrlKey, metaKey: event.metaKey };
+      void hold(() => editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...modifiers })));
+    };
+    document.addEventListener("click", onClick, true);
+    document.addEventListener("keydown", onEnter, true);
+    return () => {
+      document.removeEventListener("click", onClick, true);
+      document.removeEventListener("keydown", onEnter, true);
+    };
+  }, [sessionId]);
   (0, import_react.useEffect)(() => {
     const onKeyDown = (event) => {
       if (event.key === "Escape" && phaseRef.current !== "idle") {
