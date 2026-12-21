@@ -32,10 +32,14 @@ def main():
     args = parser.parse_args()
 
     import onnx_asr
+    import onnxruntime as ort
 
-    providers = [("CPUExecutionProvider", {"intra_op_num_threads": args.threads, "inter_op_num_threads": 1})]
+    session_options = ort.SessionOptions()
+    session_options.intra_op_num_threads = args.threads
+    session_options.inter_op_num_threads = 1
+    session_options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
     try:
-        options = {"providers": providers}
+        options = {"providers": ["CPUExecutionProvider"], "sess_options": session_options}
         if args.quantization:
             options["quantization"] = args.quantization
         model = onnx_asr.load_model(args.model, **options)
